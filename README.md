@@ -176,6 +176,30 @@ widens a path from the internet, for example a rule that goes from one host to
 `0.0.0.0/0`, or when a path that was open can no longer be decided). Set `NO_COLOR=1` to turn color off. Exit codes: `0` no failing paths, `1` failing paths, `2` usage or input
 error, `3` the only failing paths are ones the engine cannot decide (review them by hand).
 
+## Coding agents (MCP)
+
+`vpcdiff mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io) server on
+stdio, so an agent that writes Terraform can check the plan before it applies it. It has one
+read-only tool, `vpcdiff_analyze_plan`, that takes a plan file (inside the directory the
+server runs in) or the plan JSON. It returns the report and an `exit_code`: `1` the plan
+opens or widens a path, `3` a person must review undecided paths, `0` nothing fails.
+
+Claude Code:
+
+```sh
+claude mcp add vpcdiff -- npx -y vpcdiff mcp
+```
+
+Other clients (Cursor, VS Code, and others) take the same command in their MCP config:
+
+```json
+{ "mcpServers": { "vpcdiff": { "command": "npx", "args": ["-y", "vpcdiff", "mcp"] } } }
+```
+
+The server reads only `.json` files inside its working directory (symlinks included), never
+writes, and makes no network requests. The agent's own review is not a gate: keep the
+GitHub Action as the check that a person sees.
+
 ## Interfaces
 
 | Interface | Use |

@@ -11,6 +11,7 @@ import { parseWaivers, WaiverError, type Waivers } from "./waivers.ts";
 
 const USAGE = `Usage: vpcdiff [options] <plan.json | ->
        vpcdiff            (in a terminal: find a plan here and walk through it)
+       vpcdiff mcp        (MCP server on stdio, for coding agents)
 
 Shows which resources a Terraform plan makes reachable from the internet or from
 each other inside a VPC, or no longer reachable, with the deciding rule at each hop.
