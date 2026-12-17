@@ -1,0 +1,37 @@
+# Signs build provenance for the GitHub Action bundle on each release, so a user can check
+# that the dist/index.js behind a tag was built from this repository by this workflow:
+#   gh attestation verify packages/action/dist/index.js -R isthatpratik/vpcdiff
+# https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations
+name: Release attestation
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  attest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # sign the attestation with Sigstore
+      attestations: write # store the attestation on GitHub
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      # Attest only what the build reproduces: the committed bundle must match the sources.
+      - name: Check that the committed action bundle matches a fresh build
+        run: git diff --exit-code -- packages/action/dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: packages/action/dist/index.js

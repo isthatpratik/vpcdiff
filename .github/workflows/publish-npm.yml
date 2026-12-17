@@ -7,10 +7,12 @@ name: Publish to npm
 # Docs: https://docs.npmjs.com/trusted-publishers
 # The "npm" environment should require a reviewer (repository Settings > Environments).
 
+# Only a published release starts it: no manual dispatch, so no run from an arbitrary
+# branch (the 2026 Red Hat npm compromise published through trusted publishing from an
+# untrusted branch).
 on:
   release:
     types: [published]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -27,11 +29,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check that the release commit is on main
+        run: git merge-base --is-ancestor HEAD origin/main || { echo "::error::The release tag does not point at a commit on main."; exit 1; }
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
-          cache: pnpm
           registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
@@ -39,7 +43,6 @@ jobs:
       - run: pnpm build
       - run: pnpm test
       - name: Check the tag matches the package version
-        if: github.event_name == 'release'
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
