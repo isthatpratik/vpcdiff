@@ -20,6 +20,10 @@ inputs:
     description: "Also list unchanged paths."
     required: false
     default: "false"
+  waivers:
+    description: "Path to a waivers file (JSON): paths the team accepts, each with reason, owner, and expiry date. Waived paths are marked and do not fail the step. Put the file under CODEOWNERS."
+    required: false
+    default: ""
   sarif:
     description: "Also write the report as SARIF to this path, for github/codeql-action/upload-sarif (code scanning). Empty: no file."
     required: false

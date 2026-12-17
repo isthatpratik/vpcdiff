@@ -3945,9 +3945,69 @@ function htmlText(value) {
   return value.replace(/[\r\n]+/g, " ").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replace(/@/g, "@\u200B").replace(/\b(https?|ftp):\/\//gi, "$1:\u200B//").replace(/\bwww\./gi, "www\u200B.");
 }
 
+// ../cli/src/waivers.ts
+var WaiverError = class extends Error {
+};
+var KEYS = /* @__PURE__ */ new Set(["path", "reason", "owner", "expires"]);
+var MAX_WAIVERS = 1e3;
+var MAX_TEXT = 500;
+function parseWaivers(text, today) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new WaiverError("the waivers file is not valid JSON");
+  }
+  const list = data?.waivers;
+  if (!Array.isArray(list)) throw new WaiverError('expected an object with a "waivers" array');
+  if (list.length > MAX_WAIVERS) throw new WaiverError(`more than ${MAX_WAIVERS} waivers`);
+  const out = { active: [], expired: [] };
+  for (const [i, raw] of list.entries()) {
+    const at = `waivers[${i}]`;
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new WaiverError(`${at} is not an object`);
+    for (const key of Object.keys(raw)) if (!KEYS.has(key)) throw new WaiverError(`${at} has an unknown key "${key}"`);
+    const w = raw;
+    for (const key of KEYS) {
+      const v = w[key];
+      if (typeof v !== "string" || !v.trim()) throw new WaiverError(`${at}.${key} must be a non-empty string`);
+      if (v.length > MAX_TEXT) throw new WaiverError(`${at}.${key} is longer than ${MAX_TEXT} characters`);
+      if (/[\u0000-\u001f\u007f-\u009f]/.test(v)) throw new WaiverError(`${at}.${key} has a control character`);
+    }
+    const waiver = { path: w.path, reason: w.reason, owner: w.owner, expires: w.expires };
+    if (!validDate(waiver.expires)) throw new WaiverError(`${at}.expires must be a date as YYYY-MM-DD`);
+    if (waiver.path.replaceAll("*", "") === "") throw new WaiverError(`${at}.path must name a path, not only *`);
+    (waiver.expires < today ? out.expired : out.active).push(waiver);
+  }
+  return out;
+}
+function validDate(s) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = /* @__PURE__ */ new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+function matches(pattern, id) {
+  const parts = pattern.split("*");
+  const head = parts[0] ?? "";
+  const tail = parts.at(-1) ?? "";
+  if (parts.length === 1) return pattern === id;
+  if (!id.startsWith(head) || !id.endsWith(tail) || id.length < head.length + tail.length) return false;
+  let at = head.length;
+  const end = id.length - tail.length;
+  for (const part of parts.slice(1, -1)) {
+    const i = id.indexOf(part, at);
+    if (i < 0 || i + part.length > end) return false;
+    at = i + part.length;
+  }
+  return true;
+}
+function waiverFor(waivers, path) {
+  return waivers?.active.find((w) => matches(w.path, path.id));
+}
+
 // ../cli/src/render.ts
 var ORDER = ["added", "removed", "changed", "unknown", "unchanged"];
 var ICON = { added: "\u{1F534}", removed: "\u{1F7E2}", changed: "\u{1F7E0}", unknown: "\u26AA", unchanged: "\xB7" };
+var waivedLine = (w) => `waived until ${w.expires} by ${w.owner}: ${w.reason}`;
 function visiblePaths(result, opts) {
   return result.paths.filter((p) => opts.all || p.change !== "unchanged" || p.outageRisk).toSorted((a, b) => ORDER.indexOf(a.change) - ORDER.indexOf(b.change) || a.id.localeCompare(b.id));
 }
@@ -3977,8 +4037,12 @@ function renderMarkdown(result, opts) {
   if (!paths.length) lines.push("No reachability changes.", "");
   else {
     lines.push("| | Path | Port | Before | After |", "|---|---|---|---|---|");
-    for (const p of paths) lines.push(`| ${ICON[p.change]} ${p.change}${p.outageRisk ? " \u26A0\uFE0F" : ""} | ${p.from === "internet" ? p.family === "ipv6" ? "internet (IPv6)" : "internet" : code(p.from)} \u2192 ${code(p.to)} | ${p.protocol}/${p.ports} | ${md(outcomeLine(p.before, p.provider))} | ${md(outcomeLine(p.after, p.provider))} |`);
+    for (const p of paths) lines.push(`| ${ICON[p.change]} ${p.change}${p.outageRisk ? " \u26A0\uFE0F" : ""}${waiverFor(opts.waivers, p) ? " (waived)" : ""} | ${p.from === "internet" ? p.family === "ipv6" ? "internet (IPv6)" : "internet" : code(p.from)} \u2192 ${code(p.to)} | ${p.protocol}/${p.ports} | ${md(outcomeLine(p.before, p.provider))} | ${md(outcomeLine(p.after, p.provider))} |`);
     lines.push("");
+    for (const p of paths) {
+      const w = waiverFor(opts.waivers, p);
+      if (w) lines.push(`> Waived: ${p.from === "internet" ? "" : `${code(p.from)} \u2192 `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(waivedLine(w))}`, "");
+    }
     for (const p of paths.filter((x) => x.outageRisk)) lines.push(`> \u26A0\uFE0F ${p.from === "internet" ? "" : `${code(p.from)} \u2192 `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(riskLine(p))}`, "");
     for (const p of paths) {
       const explain = p.after.verdict === "absent" ? p.before : p.after;
@@ -3996,7 +4060,7 @@ function renderMarkdown(result, opts) {
   return `${lines.join("\n")}
 `;
 }
-function failingPaths(result, failOn) {
+function failingPaths(result, failOn, waivers) {
   const internet = (p) => p.from === "internet";
   if (failOn === "never") return [];
   const widened = (p) => internet(p) && p.change === "changed" && p.before.verdict === "allowed" && p.after.verdict === "allowed" && (sourcesWiden(p.before.sources, p.after.sources, p.family) || p.after.reason !== "" && p.after.reason !== p.before.reason);
@@ -4004,10 +4068,10 @@ function failingPaths(result, failOn) {
   const added = (p) => internet(p) && p.change === "added" || widened(p) || openThenUnknown(p);
   const changed = (p) => p.change === "changed" && !widened(p) || !internet(p) && (p.change === "added" || p.change === "removed");
   const fails = (p) => added(p) || failOn !== "added" && changed(p) || failOn === "unknown" && p.change === "unknown";
-  return result.paths.filter(fails);
+  return result.paths.filter((p) => fails(p) && !waiverFor(waivers, p));
 }
-function exitCode(result, failOn) {
-  const failing = failingPaths(result, failOn);
+function exitCode(result, failOn, waivers) {
+  const failing = failingPaths(result, failOn, waivers);
   if (!failing.length) return 0;
   return failing.every((p) => p.change === "unknown") ? 3 : 1;
 }
@@ -4048,7 +4112,9 @@ function renderSarif(result, opts) {
     const where = `${fromText(path)} \u2192 ${path.to} ${portLabel(path)}`;
     const primary = v.cause?.resource && opts.locate?.(v.cause.resource) ? v.cause.resource : path.to;
     const related = primary === path.to ? [] : [{ id: 1, ...location(path.to), message: { text: `target: ${path.to}` } }];
+    const waived = waiverFor(opts.waivers, path);
     const add = (ruleId, text) => results.push({
+      ...waived ? { suppressions: [{ kind: "external", status: "accepted", justification: `${waived.reason} (${waived.owner}, until ${waived.expires})` }] } : {},
       ruleId,
       ruleIndex: RULE_INDEX.get(ruleId),
       level: RULES[RULE_INDEX.get(ruleId) ?? 0]?.level,
@@ -4253,14 +4319,25 @@ async function run2(env) {
     env.log(`::error::${escape(`vpcdiff: ${planPath}: ${why}`)}`);
     return 2;
   }
-  const markdown = renderMarkdown(result, { all: input(env, "all", "false") === "true" });
+  let waivers;
+  const waiversPath = input(env, "waivers");
+  if (waiversPath) {
+    try {
+      waivers = parseWaivers(env.readFile(waiversPath), (/* @__PURE__ */ new Date()).toISOString().slice(0, 10));
+    } catch (e) {
+      env.log(`::error::${escape(`vpcdiff: ${waiversPath}: ${e.message}`)}`);
+      return 2;
+    }
+    for (const w of waivers.expired) env.log(`::warning::${escape(`vpcdiff: the waiver for ${w.path} (${w.owner}) expired on ${w.expires}; it no longer applies.`)}`);
+  }
+  const markdown = renderMarkdown(result, { all: input(env, "all", "false") === "true", waivers });
   if (env.vars.GITHUB_STEP_SUMMARY) env.appendFile(env.vars.GITHUB_STEP_SUMMARY, markdown);
   setOutputs(env, result);
   const sarifPath = input(env, "sarif");
   if (sarifPath) {
     const root = env.cwd;
     const locate = sourceLocator(planJson, { root, dir: resolve(root, input(env, "source-dir", ".")) }, env);
-    env.writeFile(resolve(root, sarifPath), renderSarif(result, { version: ENGINE_VERSION, planUri: repoPath(root, resolve(root, planPath)), locate }));
+    env.writeFile(resolve(root, sarifPath), renderSarif(result, { version: ENGINE_VERSION, planUri: repoPath(root, resolve(root, planPath)), locate, waivers }));
     env.log(`vpcdiff: wrote SARIF to ${sarifPath}.`);
   }
   if (input(env, "comment", "true") === "true") {
@@ -4272,7 +4349,7 @@ async function run2(env) {
   }
   const s = result.summary;
   env.log(`vpcdiff: ${s.added} added, ${s.removed} removed, ${s.changed} changed, ${s.unknown} unknown, ${s.unchanged} unchanged`);
-  const code2 = exitCode(result, failOn);
+  const code2 = exitCode(result, failOn, waivers);
   setOutput(env, "result", code2 === 1 ? "fail" : code2 === 3 ? "undecided" : "pass");
   if (code2 === 1) {
     env.log(`::error::${escape(`vpcdiff: the plan has reachability changes at or above fail-on=${failOn}. See the job summary.`)}`);

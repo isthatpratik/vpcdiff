@@ -1,5 +1,6 @@
 import type { Change, Hop, Outcome, Path, Result } from "@vpcdiff/engine";
 import { htmlText, mdCode, mdText, sourcesText, sourcesWiden } from "@vpcdiff/engine/explain";
+import { waiverFor, type Waiver, type Waivers } from "./waivers.ts";
 
 const ORDER: Change[] = ["added", "removed", "changed", "unknown", "unchanged"];
 const LABEL: Record<Change, string> = { added: "ADDED", removed: "REMOVED", changed: "CHANGED", unknown: "UNKNOWN", unchanged: "UNCHANGED" };
@@ -8,7 +9,12 @@ const ICON: Record<Change, string> = { added: "🔴", removed: "🟢", changed: 
 export interface RenderOptions {
   /** Include unchanged paths. */
   all: boolean;
+  /** Accepted paths: they are marked in the report and do not fail the gate. */
+  waivers?: Waivers | undefined;
 }
+
+/** One line that says a path is waived, and by whom until when. */
+export const waivedLine = (w: Waiver) => `waived until ${w.expires} by ${w.owner}: ${w.reason}`;
 
 export function visiblePaths(result: Result, opts: RenderOptions): Path[] {
   return result.paths
@@ -50,6 +56,8 @@ export function renderText(result: Result, opts: RenderOptions): string {
     lines.push("", `${LABEL[p.change].padEnd(9)} ${p.from}${p.family === "ipv6" ? " (IPv6)" : ""} -> ${p.to}  ${p.protocol}/${p.ports}`);
     lines.push(`  before: ${outcomeLine(p.before, p.provider)}`, `  after:  ${outcomeLine(p.after, p.provider)}`);
     if (p.outageRisk) lines.push(`  ${riskLine(p)}`);
+    const waived = waiverFor(opts.waivers, p);
+    if (waived) lines.push(`  ${waivedLine(waived)}`);
     const explain = p.after.verdict === "absent" ? p.before : p.after;
     for (const h of explain.hops) lines.push(`    ${hopLine(h)}`);
   }
@@ -72,8 +80,12 @@ export function renderMarkdown(result: Result, opts: RenderOptions): string {
   if (!paths.length) lines.push("No reachability changes.", "");
   else {
     lines.push("| | Path | Port | Before | After |", "|---|---|---|---|---|");
-    for (const p of paths) lines.push(`| ${ICON[p.change]} ${p.change}${p.outageRisk ? " ⚠️" : ""} | ${p.from === "internet" ? (p.family === "ipv6" ? "internet (IPv6)" : "internet") : code(p.from)} → ${code(p.to)} | ${p.protocol}/${p.ports} | ${md(outcomeLine(p.before, p.provider))} | ${md(outcomeLine(p.after, p.provider))} |`);
+    for (const p of paths) lines.push(`| ${ICON[p.change]} ${p.change}${p.outageRisk ? " ⚠️" : ""}${waiverFor(opts.waivers, p) ? " (waived)" : ""} | ${p.from === "internet" ? (p.family === "ipv6" ? "internet (IPv6)" : "internet") : code(p.from)} → ${code(p.to)} | ${p.protocol}/${p.ports} | ${md(outcomeLine(p.before, p.provider))} | ${md(outcomeLine(p.after, p.provider))} |`);
     lines.push("");
+    for (const p of paths) {
+      const w = waiverFor(opts.waivers, p);
+      if (w) lines.push(`> Waived: ${p.from === "internet" ? "" : `${code(p.from)} → `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(waivedLine(w))}`, "");
+    }
     for (const p of paths.filter((x) => x.outageRisk)) lines.push(`> ⚠️ ${p.from === "internet" ? "" : `${code(p.from)} → `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(riskLine(p))}`, "");
     for (const p of paths) {
       const explain = p.after.verdict === "absent" ? p.before : p.after;
@@ -94,7 +106,7 @@ export function renderMarkdown(result: Result, opts: RenderOptions): string {
 export type FailOn = "added" | "changed" | "unknown" | "never";
 
 /** The paths that fail the gate at the `failOn` level, in the result's order. */
-export function failingPaths(result: Result, failOn: FailOn): Path[] {
+export function failingPaths(result: Result, failOn: FailOn, waivers?: Waivers): Path[] {
   // "added" means a new exposure to the internet, or an exposure the plan widens: a rule
   // that goes from one host to 0.0.0.0/0 keeps the path "allowed" on both sides, but it
   // opens the port to more of the internet. A path inside the VPC that the plan opens or
@@ -113,12 +125,12 @@ export function failingPaths(result: Result, failOn: FailOn): Path[] {
   const added = (p: Path) => (internet(p) && p.change === "added") || widened(p) || openThenUnknown(p);
   const changed = (p: Path) => (p.change === "changed" && !widened(p)) || (!internet(p) && (p.change === "added" || p.change === "removed"));
   const fails = (p: Path) => added(p) || (failOn !== "added" && changed(p)) || (failOn === "unknown" && p.change === "unknown");
-  return result.paths.filter(fails);
+  return result.paths.filter((p) => fails(p) && !waiverFor(waivers, p));
 }
 
 /** True when the plan adds or widens exposure at or above the `failOn` level. */
-export function shouldFail(result: Result, failOn: FailOn): boolean {
-  return failingPaths(result, failOn).length > 0;
+export function shouldFail(result: Result, failOn: FailOn, waivers?: Waivers): boolean {
+  return failingPaths(result, failOn, waivers).length > 0;
 }
 
 /**
@@ -126,8 +138,8 @@ export function shouldFail(result: Result, failOn: FailOn): boolean {
  * 3 when every failing path is one the engine cannot decide, so CI can tell "this plan opens
  * something" from "this plan needs a person to look" (ADR 0003: unknown is a result).
  */
-export function exitCode(result: Result, failOn: FailOn): 0 | 1 | 3 {
-  const failing = failingPaths(result, failOn);
+export function exitCode(result: Result, failOn: FailOn, waivers?: Waivers): 0 | 1 | 3 {
+  const failing = failingPaths(result, failOn, waivers);
   if (!failing.length) return 0;
   return failing.every((p) => p.change === "unknown") ? 3 : 1;
 }

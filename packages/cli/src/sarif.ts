@@ -6,6 +6,7 @@ import type { Path, Result } from "@vpcdiff/engine";
 import { fromText, portLabel, verdictOf } from "@vpcdiff/engine/explain";
 import { failingPaths, outcomeLine, visiblePaths } from "./render.ts";
 import type { SourceLocation } from "./source.ts";
+import { waiverFor, type Waivers } from "./waivers.ts";
 
 type Level = "error" | "warning" | "note";
 
@@ -50,6 +51,8 @@ export interface SarifOptions {
   /** Where results without a source location point: the plan file, relative to the repository root. */
   planUri: string;
   locate?: (address: string) => SourceLocation | undefined;
+  /** Waived paths get a SARIF suppression, so code scanning shows them as dismissed. */
+  waivers?: Waivers | undefined;
 }
 
 /** SARIF for the changed paths in a result. Same input, same bytes. */
@@ -69,8 +72,10 @@ export function renderSarif(result: Result, opts: SarifOptions): string {
     // The resource whose rule decides the change, else the target.
     const primary = v.cause?.resource && opts.locate?.(v.cause.resource) ? v.cause.resource : path.to;
     const related = primary === path.to ? [] : [{ id: 1, ...location(path.to), message: { text: `target: ${path.to}` } }];
+    const waived = waiverFor(opts.waivers, path);
     const add = (ruleId: string, text: string) =>
       results.push({
+        ...(waived ? { suppressions: [{ kind: "external", status: "accepted", justification: `${waived.reason} (${waived.owner}, until ${waived.expires})` }] } : {}),
         ruleId,
         ruleIndex: RULE_INDEX.get(ruleId),
         level: RULES[RULE_INDEX.get(ruleId) ?? 0]?.level,
