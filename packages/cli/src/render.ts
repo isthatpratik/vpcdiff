@@ -1,5 +1,6 @@
 import type { Change, Hop, Outcome, Path, Result } from "@vpcdiff/engine";
-import { htmlText, mdCode, mdText, sourcesText, sourcesWiden } from "@vpcdiff/engine/explain";
+import { htmlText, mdCode, mdText, sourcesText, sourcesWiden, transportChanged, transportLine } from "@vpcdiff/engine/explain";
+import { transportWeakened } from "@vpcdiff/engine";
 import { waiverFor, type Waiver, type Waivers } from "./waivers.ts";
 
 const ORDER: Change[] = ["added", "removed", "changed", "unknown", "unchanged"];
@@ -18,14 +19,15 @@ export const waivedLine = (w: Waiver) => `waived until ${w.expires} by ${w.owner
 
 export function visiblePaths(result: Result, opts: RenderOptions): Path[] {
   return result.paths
-    .filter((p) => opts.all || p.change !== "unchanged" || p.outageRisk)
+    .filter((p) => opts.all || p.change !== "unchanged" || p.outageRisk || transportChanged(p))
     .toSorted((a, b) => ORDER.indexOf(a.change) - ORDER.indexOf(b.change) || a.id.localeCompare(b.id));
 }
 
 export function summaryLine(result: Result): string {
   const s = result.summary;
   const risk = result.paths.filter((p) => p.outageRisk).length;
-  return `${s.added} added, ${s.removed} removed, ${s.changed} changed, ${s.unknown} unknown, ${s.unchanged} unchanged${risk ? `; ${risk} with outage risk` : ""}`;
+  const weak = result.paths.filter((p) => transportWeakened(p)).length;
+  return `${s.added} added, ${s.removed} removed, ${s.changed} changed, ${s.unknown} unknown, ${s.unchanged} unchanged${risk ? `; ${risk} with outage risk` : ""}${weak ? `; ${weak} with weakened TLS` : ""}`;
 }
 
 const riskLine = (p: Path) => `outage risk: the plan replaces ${(p.outageRisk ?? []).join(", ")} by deleting before creating; traffic on this path can drop during apply (consider create_before_destroy)`;
@@ -56,6 +58,8 @@ export function renderText(result: Result, opts: RenderOptions): string {
     lines.push("", `${LABEL[p.change].padEnd(9)} ${p.from}${p.family === "ipv6" ? " (IPv6)" : ""} -> ${p.to}  ${p.protocol}/${p.ports}`);
     lines.push(`  before: ${outcomeLine(p.before, p.provider)}`, `  after:  ${outcomeLine(p.after, p.provider)}`);
     if (p.outageRisk) lines.push(`  ${riskLine(p)}`);
+    const tls = transportLine(p);
+    if (tls) lines.push(`  ${tls}`);
     const waived = waiverFor(opts.waivers, p);
     if (waived) lines.push(`  ${waivedLine(waived)}`);
     const explain = p.after.verdict === "absent" ? p.before : p.after;
@@ -87,6 +91,10 @@ export function renderMarkdown(result: Result, opts: RenderOptions): string {
       if (w) lines.push(`> Waived: ${p.from === "internet" ? "" : `${code(p.from)} → `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(waivedLine(w))}`, "");
     }
     for (const p of paths.filter((x) => x.outageRisk)) lines.push(`> ⚠️ ${p.from === "internet" ? "" : `${code(p.from)} → `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(riskLine(p))}`, "");
+    for (const p of paths) {
+      const tls = transportLine(p);
+      if (tls) lines.push(`> ${transportWeakened(p) ? "⚠️ " : "🔒 "}${code(p.to)} ${p.protocol}/${p.ports}: ${md(tls)}`, "");
+    }
     for (const p of paths) {
       const explain = p.after.verdict === "absent" ? p.before : p.after;
       if (!explain.hops.length) continue;
