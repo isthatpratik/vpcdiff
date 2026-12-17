@@ -1,6 +1,10 @@
 import { analyze, MAX_PLAN_CHARS, PlanError, type Result } from "@vpcdiff/engine";
 import { withoutControls } from "@vpcdiff/engine/explain";
+import { relative, resolve, sep } from "node:path";
+import { ENGINE_VERSION } from "@vpcdiff/engine";
 import { exitCode, renderMarkdown, type FailOn } from "vpcdiff/render";
+import { renderSarif } from "vpcdiff/sarif";
+import { sourceLocator } from "vpcdiff/source";
 
 /** Hidden marker that identifies the comment this action owns. */
 export const MARKER = "<!-- vpcdiff-action -->";
@@ -10,6 +14,9 @@ export interface Env {
   vars: Record<string, string | undefined>;
   readFile: (path: string) => string;
   appendFile: (path: string, text: string) => void;
+  writeFile: (path: string, text: string) => void;
+  readDir: (path: string) => string[];
+  cwd: string;
   fetch: typeof fetch;
   log: (line: string) => void;
 }
@@ -101,10 +108,12 @@ export async function run(env: Env): Promise<number> {
     return 2;
   }
   let result: Result;
+  let planJson: unknown;
   try {
     const text = env.readFile(planPath);
     if (text.length > MAX_PLAN_CHARS) throw new PlanError(`the plan is larger than ${MAX_PLAN_CHARS / 1024 / 1024} MB`);
-    result = withoutControls(analyze(JSON.parse(text)));
+    planJson = JSON.parse(text);
+    result = withoutControls(analyze(planJson));
   } catch (e) {
     const why = e instanceof SyntaxError ? "the file is not valid JSON" : e instanceof PlanError ? e.message : (e as Error).message;
     env.log(`::error::${escape(`vpcdiff: ${planPath}: ${why}`)}`);
@@ -113,6 +122,13 @@ export async function run(env: Env): Promise<number> {
   const markdown = renderMarkdown(result, { all: input(env, "all", "false") === "true" });
   if (env.vars.GITHUB_STEP_SUMMARY) env.appendFile(env.vars.GITHUB_STEP_SUMMARY, markdown);
   setOutputs(env, result);
+  const sarifPath = input(env, "sarif");
+  if (sarifPath) {
+    const root = env.cwd;
+    const locate = sourceLocator(planJson, { root, dir: resolve(root, input(env, "source-dir", ".")) }, env);
+    env.writeFile(resolve(root, sarifPath), renderSarif(result, { version: ENGINE_VERSION, planUri: relative(root, resolve(root, planPath)).split(sep).join("/"), locate }));
+    env.log(`vpcdiff: wrote SARIF to ${sarifPath}.`);
+  }
   if (input(env, "comment", "true") === "true") {
     try {
       await comment(env, markdown);

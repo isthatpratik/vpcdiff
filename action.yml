@@ -20,6 +20,14 @@ inputs:
     description: "Also list unchanged paths."
     required: false
     default: "false"
+  sarif:
+    description: "Also write the report as SARIF to this path, for github/codeql-action/upload-sarif (code scanning). Empty: no file."
+    required: false
+    default: ""
+  source-dir:
+    description: "Directory where Terraform ran, relative to the workspace. SARIF results point at the resource blocks in its .tf files and in local modules."
+    required: false
+    default: "."
   github-token:
     description: "Token used to write the pull request comment. Needs `pull-requests: write`."
     required: false

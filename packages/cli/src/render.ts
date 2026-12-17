@@ -24,7 +24,7 @@ export function summaryLine(result: Result): string {
 
 const riskLine = (p: Path) => `outage risk: the plan replaces ${(p.outageRisk ?? []).join(", ")} by deleting before creating; traffic on this path can drop during apply (consider create_before_destroy)`;
 
-function outcomeLine(o: Outcome, provider?: Path["provider"]): string {
+export function outcomeLine(o: Outcome, provider?: Path["provider"]): string {
   switch (o.verdict) {
     case "allowed":
       return `allowed from ${sourcesText(o.sources, undefined, provider)}${o.reason ? ` (also undecided: ${o.reason})` : ""}`;

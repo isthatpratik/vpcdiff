@@ -45,7 +45,9 @@
     "prepublishOnly": "pnpm build"
   },
   "exports": {
-    "./render": "./src/render.ts"
+    "./render": "./src/render.ts",
+    "./sarif": "./src/sarif.ts",
+    "./source": "./src/source.ts"
   },
   "publishConfig": {
     "access": "public",

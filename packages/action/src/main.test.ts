@@ -25,6 +25,15 @@ function env(vars: Record<string, string>, files: Record<string, string>, respon
     appendFile: (p, t) => {
       written[p] = (written[p] ?? "") + t;
     },
+    writeFile: (p, t) => {
+      written[p] = t;
+    },
+    readDir: (d) => {
+      const names = Object.keys(files).filter((p) => p.startsWith(`${d}/`) && !p.slice(d.length + 1).includes("/")).map((p) => p.slice(d.length + 1));
+      if (!names.length) throw new Error(`ENOENT: ${d}`);
+      return names;
+    },
+    cwd: "/ws",
     fetch: (async (url: string, init?: RequestInit) => {
       calls.push({ url, method: init?.method ?? "GET", ...(typeof init?.body === "string" ? { body: init.body } : {}) });
       return responses.shift() ?? new Response("[]", { status: 200 });
@@ -38,6 +47,16 @@ const pr = { "/event.json": JSON.stringify({ pull_request: { number: 7 } }) };
 const prVars = { GITHUB_EVENT_PATH: "/event.json", GITHUB_REPOSITORY: "octo/repo", GITHUB_API_URL: "https://api.test", "INPUT_GITHUB-TOKEN": "t0ken" };
 
 describe("vpcdiff action", () => {
+  it("writes SARIF that points at the resource block when asked", async () => {
+    const tf = readFileSync(join(import.meta.dirname, "../../../fixtures/sg-5432-opened/after/main.tf"), "utf8");
+    const { e, written } = env({ INPUT_PLAN: "/ws/plan.json", INPUT_COMMENT: "false", INPUT_SARIF: "out/vpcdiff.sarif", "INPUT_SOURCE-DIR": "infra" }, { "/ws/plan.json": plan("sg-5432-opened"), "/ws/infra/main.tf": tf });
+    expect(await run(e)).toBe(1);
+    const sarif = JSON.parse(written["/ws/out/vpcdiff.sarif"] ?? "{}") as { runs: { results: { ruleId: string; locations: { physicalLocation: { artifactLocation: { uri: string } } }[] }[] }[] };
+    const result = sarif.runs[0]?.results[0];
+    expect(result?.ruleId).toBe("VPCD001");
+    expect(result?.locations[0]?.physicalLocation.artifactLocation.uri).toBe("infra/main.tf");
+  });
+
   it("writes the summary and outputs, and fails on an added path", async () => {
     const { e, written, logs } = env({ INPUT_PLAN: "/plan.json", INPUT_COMMENT: "false" }, { "/plan.json": plan("sg-5432-opened") });
     expect(await run(e)).toBe(1);
