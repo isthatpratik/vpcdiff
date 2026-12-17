@@ -21,8 +21,10 @@ describe.skipIf(!process.env.VPCDIFF_TOFU)("fixtures planned with OpenTofu", () 
     it(name, { timeout: 300_000 }, () => {
       const plan = join(out, `${name}.json`);
       execFileSync(process.execPath, [join(root, "..", "scripts", "make-fixture-plan.ts"), join(root, name), "--tofu", "--out", plan], { stdio: ["ignore", "ignore", "inherit"] });
-      const got = toJson(analyze(JSON.parse(readFileSync(plan, "utf8")) as unknown));
-      expect(got).toBe(readFileSync(join(root, name, "expected.json"), "utf8"));
+      const json = JSON.parse(readFileSync(plan, "utf8")) as unknown;
+      expect(toJson(analyze(json))).toBe(readFileSync(join(root, name, "expected.json"), "utf8"));
+      const egress = join(root, name, "expected-egress.json");
+      if (existsSync(egress)) expect(toJson(analyze(json, { egress: true }))).toBe(readFileSync(egress, "utf8"));
     });
   }
 });

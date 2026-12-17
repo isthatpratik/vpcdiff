@@ -24,6 +24,9 @@ describe("fixtures", () => {
       expect(existsSync(join(dir, "ORACLE.md")), `${name}/ORACLE.md is missing`).toBe(true);
       const plan: unknown = JSON.parse(readFileSync(join(dir, "plan.json"), "utf8"));
       expect(toJson(analyze(plan))).toBe(readFileSync(join(dir, "expected.json"), "utf8"));
+      // Paths to the internet are opt-in (ADR 0013): a fixture that checks them has its own file.
+      const egress = join(dir, "expected-egress.json");
+      if (existsSync(egress)) expect(toJson(analyze(plan, { egress: true }))).toBe(readFileSync(egress, "utf8"));
     });
   }
 });

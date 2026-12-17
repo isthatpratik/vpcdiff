@@ -82,7 +82,7 @@ function routeSplit(table: RouteTable, routes: Route[], addrs: IntervalSet, igw:
     }
     remaining = subtract(remaining, m);
   }
-  if (!isEmpty(remaining)) out.denied.push(`${table.resource} has no route for ${cidrList(remaining)}`);
+  if (!isEmpty(remaining)) out.denied.push(equals(remaining, addrs) ? `${table.resource} has no route to the internet` : `${table.resource} has no route for ${cidrList(remaining)}`);
   return out;
 }
 
