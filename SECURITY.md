@@ -45,3 +45,40 @@ addresses can hold any characters (`for_each` keys). What the project does about
 - **Fixtures.** Terraform and OpenTofu run in a sandbox with fake credentials
   (`scripts/sandbox-env.ts`); Azure plans use a local stand-in on `127.0.0.1`
   (`scripts/azure-standin.ts`). No real cloud account is used.
+
+## Supply chain
+
+The project's own build and release path is part of the attack surface: a reviewer tool
+that ships malicious code is worse than no reviewer. What the repository does:
+
+- **No runtime dependencies.** The npm package `vpcdiff` and the Action are single bundles
+  with no dependencies to install.
+- **Pinned actions.** Every GitHub Action in a workflow is pinned to a full commit SHA.
+  `zizmor` lints the workflows on each change; CodeQL scans the TypeScript code; OpenSSF
+  Scorecard checks the repository each week.
+- **Install cooldown.** pnpm does not install a version that is less than 7 days old
+  (`minimumReleaseAge`), and Dependabot waits 7 days before it proposes one.
+- **Reproducible Action bundle.** CI rebuilds `packages/action/dist` and fails if it differs
+  from the committed file.
+- **Releases.** npm publishing uses trusted publishing (OIDC, no stored token) from a
+  published release whose commit is on `main`, behind an environment with a required
+  reviewer. There is no manual publish trigger.
+
+### Verify a release
+
+Check the npm package's registry signatures and provenance:
+
+```sh
+npm install vpcdiff
+npm audit signatures
+```
+
+Check that the Action bundle behind a tag was built by this repository's release workflow:
+
+```sh
+git clone --depth 1 --branch v0.4.0 https://github.com/isthatpratik/vpcdiff
+gh attestation verify vpcdiff/packages/action/dist/index.js -R isthatpratik/vpcdiff
+```
+
+Attestations exist for releases from v0.4.0 on. Pin the Action to a full commit SHA in your
+workflow, not to a tag.

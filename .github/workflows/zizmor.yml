@@ -1,0 +1,28 @@
+# Lints the GitHub Actions workflows for known attack paths: template injection, unpinned
+# actions, credential persistence, cache poisoning in release jobs, too-broad permissions.
+# https://github.com/zizmorcore/zizmor
+name: Workflow lint
+
+on:
+  pull_request:
+    paths: [".github/**", "action.yml"]
+  push:
+    branches: [main]
+    paths: [".github/**", "action.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  zizmor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # advanced-security off: print findings and fail the job, no SARIF upload, so the
+      # job needs no write permission.
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: false

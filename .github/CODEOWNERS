@@ -10,3 +10,10 @@
 /scripts/ @isthatpratik
 /AGENTS.md @isthatpratik
 /SECURITY.md @isthatpratik
+# Instruction files for coding agents. A change here changes what an agent does in this
+# repository, so it gets the same review as CI (see the 2026 worm that spread through
+# agent config files).
+/CLAUDE.md @isthatpratik
+/.claude/ @isthatpratik
+/pnpm-workspace.yaml @isthatpratik
+/package.json @isthatpratik

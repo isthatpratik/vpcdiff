@@ -1,3 +1,9 @@
 packages:
   - "packages/*"
   - "apps/*"
+
+# Supply chain: do not install a version that was published less than 7 days ago
+# (value in minutes). Most malicious npm releases are found and removed within hours to
+# days (for example the 2026 Shai-Hulud waves), so a week of waiting avoids most of them.
+# https://pnpm.io/settings#minimumreleaseage
+minimumReleaseAge: 10080
