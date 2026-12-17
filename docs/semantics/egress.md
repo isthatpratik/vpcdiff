@@ -105,6 +105,12 @@ endpoint, `fromType` its resource type, `to` is `"internet"`, and `toType` is
 `"internet"`. The `id` is `<source>->internet:<protocol>:<ports>`. The result format
 stays `0.2`; the field is additive (ADR 0011, ADR 0013).
 
+## Opt-in
+
+Outbound paths are checked only when asked for: `analyze(plan, { egress: true })` in the
+engine, `--egress` in the CLI. Without it the result is byte for byte the same as before.
+ADR 0013 says why and when the default can change.
+
 ## Gate
 
 An outbound path that opens or widens fails only `--fail-on changed` (and stricter

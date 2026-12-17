@@ -161,7 +161,7 @@ function evaluate(ep, p, ports) {
   const portText = `${p}/${formatPorts([ports])}`;
   const add = (hop, resource, decision, rule) => hops.push({ hop, resource, decision, rule, doc: DOC[hop] });
   const undecided = [];
-  const cidrList = (set) => {
+  const cidrList2 = (set) => {
     const list = setToCidrs(set);
     return list.length > 6 ? `${list.slice(0, 6).join(", ")} and ${list.length - 6} more` : list.join(", ");
   };
@@ -245,7 +245,7 @@ function evaluate(ep, p, ports) {
     return stop("unknown", reason);
   }
   const someOnly = subtract(intersect(some, sources), full);
-  if (!isEmpty(someOnly)) undecided.push(`responses to ${cidrList(someOnly)} are allowed only for some client ephemeral ports, so they depend on the client's operating system`);
+  if (!isEmpty(someOnly)) undecided.push(`responses to ${cidrList2(someOnly)} are allowed only for some client ephemeral ports, so they depend on the client's operating system`);
   add("nacl-outbound", nacl.resource, equals(full, sources) ? "allow" : "partial", outText);
   sources = full;
   if (!ep.routeTable.ok) return unknownAt("route", ep.subnet.ok ? ep.subnet.value : ep.address, ep.routeTable.reason);
@@ -282,7 +282,7 @@ function evaluate(ep, p, ports) {
     add("route", table.resource, "deny", why);
     return stop("blocked", `the response cannot return to the internet: ${why}`);
   }
-  if (!isEmpty(unresolved)) undecided.push(`responses to ${cidrList(unresolved)} cannot be decided: ${unresolvedReasons.join("; ")}`);
+  if (!isEmpty(unresolved)) undecided.push(`responses to ${cidrList2(unresolved)} cannot be decided: ${unresolvedReasons.join("; ")}`);
   if (listDoubt.length) undecided.push(`responses to addresses in a prefix list may use another route: ${listDoubt.join("; ")}`);
   add("route", table.resource, equals(viaIgw, sources) ? "allow" : "partial", routeTexts.join("; "));
   return { verdict: "allowed", sources: equals(viaIgw, universe) ? ["internet"] : setToCidrs(viaIgw), hops, reason: undecided.join("; ") };
@@ -819,12 +819,12 @@ function transitStep(table, at, peerCidr, peer, own, peerVpc, ownAz, transit) {
   const zone = `${att.address} has a subnet in ${ownAz.value}`;
   return { decision: "allow", resource: t.resource, rule: `${texts.join("; ")}; ${zone}; ${att.address} uses ${name}: ${tgwTexts.join("; ")}` };
 }
-function naclStep(nacl, at, dir, peerCidr, peer, p, ports, ephemeral) {
+function naclStep(nacl, at, dir, peerCidr, peer, p, ports, ephemeral2) {
   if (!nacl.ok) return { decision: "unknown", resource: at, rule: nacl.reason, reason: nacl.reason };
   const n = nacl.value;
   const rules = n[dir];
   if (!rules.ok) return { decision: "unknown", resource: n.resource, rule: rules.reason, reason: rules.reason };
-  const segs = ephemeral ? segment(EPHEMERAL, rules.value.map((r) => r.ports)) : [ports];
+  const segs = ephemeral2 ? segment(EPHEMERAL, rules.value.map((r) => r.ports)) : [ports];
   const texts = /* @__PURE__ */ new Set();
   let full = 0;
   let none = 0;
@@ -835,7 +835,7 @@ function naclStep(nacl, at, dir, peerCidr, peer, p, ports, ephemeral) {
     else if (isEmpty(r.allowed)) none++;
   }
   const rule = [...texts].join("; ");
-  const what = ephemeral ? "the response" : "the request";
+  const what = ephemeral2 ? "the response" : "the request";
   if (full === segs.length) return { decision: "allow", resource: n.resource, rule };
   if (none === segs.length) return { decision: "deny", resource: n.resource, rule, reason: `${n.resource} denies ${what} ${dir === "ingress" ? "from" : "to"} the subnet of ${peer}` };
   const why = full + none === segs.length ? `${n.resource} allows the response only for some client ephemeral ports in ${formatPorts(EPHEMERAL)}; the result depends on the client's operating system` : `${n.resource} decides ${what} for only part of the subnet of ${peer}, and its address is not known before apply`;
@@ -977,7 +977,18 @@ var cmp = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 var PlanError = class extends Error {
 };
 var isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
-var stripKeys = (address) => address.replace(/\[[^\]]*\]/g, "");
+function stripKeys(address) {
+  let out = "";
+  let i = 0;
+  while (i < address.length) {
+    const open = address.indexOf("[", i);
+    const close = open < 0 ? -1 : address.indexOf("]", open + 1);
+    if (close < 0) return out + address.slice(i);
+    out += address.slice(i, open);
+    i = close + 1;
+  }
+  return out;
+}
 var MODULE_PATH = "(?:module\\.[\\w-]+(?:\\[[^\\]]+\\])?\\.)*";
 var RESOURCE_REF = new RegExp(`^${MODULE_PATH}(?:aws|google|azurerm)_\\w+\\.[\\w-]+(?:\\[[^\\]]+\\])?(?:\\.|$)`);
 var RESOURCE_BASE = new RegExp(`^(${MODULE_PATH}(?:aws|google|azurerm)_\\w+\\.[\\w-]+(?:\\[[^\\]]+\\])?)$`);
@@ -1279,8 +1290,13 @@ var Index = class {
   }
 };
 var ModelBuilder = class {
-  constructor(snap) {
+  /**
+   * `egress`: resolve NAT gateways for paths to the internet. Off, the model reads nothing
+   * about them, so a run without egress is the same as before ADR 0013 (no new ambiguity keys).
+   */
+  constructor(snap, opts = {}) {
     this.snap = snap;
+    this.opts = opts;
     this.indexRuleResources();
     for (const r of snap.resources.values()) {
       if (!UNMODELED.has(r.type)) continue;
@@ -1299,6 +1315,7 @@ var ModelBuilder = class {
     }
   }
   snap;
+  opts;
   /** Target address to the unmodeled resources that point at it. */
   touchedBy = /* @__PURE__ */ new Map();
   sgRules = new Index();
@@ -1660,7 +1677,7 @@ var ModelBuilder = class {
     if (gw.value === null) return { kind: "unknown", reason: `${text}: gateway is not in this plan` };
     const t = typeOf(gw.value);
     if (t === "aws_internet_gateway") return { kind: "igw", address: gw.value };
-    if (t === "aws_nat_gateway") return dropOf("nat_gateway_id");
+    if (t === "aws_nat_gateway") return { ...dropOf("nat_gateway_id"), ...this.opts.egress ? { nat: known(gw.value) } : {} };
     return { kind: "other", text: t.replace(/^aws_/, "").replaceAll("_", " ") };
   }
   /**
@@ -1702,6 +1719,11 @@ var ModelBuilder = class {
       if (other === "vpc_peering_connection_id" && target.kind === "drop") {
         const id = r.values.vpc_peering_connection_id;
         target = { ...target, peering: !isUnknown(r, ["vpc_peering_connection_id"]) && typeof id === "string" ? this.peeringById(r, id) : this.refTo(r, "vpc_peering_connection_id", "aws_vpc_peering_connection") };
+      }
+      if (other === "nat_gateway_id" && target.kind === "drop" && this.opts.egress) {
+        const id = r.values.nat_gateway_id;
+        const byId = !isUnknown(r, ["nat_gateway_id"]) && typeof id === "string" ? this.snap.byId.get(id) : void 0;
+        target = { ...target, nat: byId ? known(byId) : !isUnknown(r, ["nat_gateway_id"]) && typeof id === "string" ? unknown(`${r.address}: NAT gateway ${id} is not in this plan`) : this.refTo(r, "nat_gateway_id", "aws_nat_gateway") };
       }
       if (other === "transit_gateway_id" && target.kind === "other") {
         const id = r.values.transit_gateway_id;
@@ -1991,6 +2013,13 @@ var ModelBuilder = class {
       if (str(raw[key]) || isUnknown(r, [...path, key])) {
         const d = dropOf(key);
         if (d?.kind === "drop" && key === "vpc_peering_connection_id") return { ...d, peering: this.inlinePeering(r, raw, path) };
+        if (d?.kind === "drop" && key === "nat_gateway_id" && this.opts.egress) {
+          const id = raw.nat_gateway_id;
+          const byId = !isUnknown(r, [...path, "nat_gateway_id"]) && typeof id === "string" ? this.snap.byId.get(id) : void 0;
+          const refs = r.otherRefs.has("route") ? [] : fromConfig(this.snap, r, "route", "aws_nat_gateway");
+          const nat = byId ? known(byId) : typeof id === "string" && !isUnknown(r, [...path, "nat_gateway_id"]) ? unknown(`${r.address}: NAT gateway ${id} is not in this plan`) : refs.length === 1 && refs[0]?.kind === "resource" ? known(refs[0].address) : unknown(`${r.address}: the NAT gateway of a route is unknown until apply`);
+          return { ...d, nat };
+        }
         if (key === "transit_gateway_id") {
           const id = raw.transit_gateway_id;
           const refs = r.otherRefs.has("route") ? [] : fromConfig(this.snap, r, "route", "aws_ec2_transit_gateway");
@@ -2344,6 +2373,49 @@ var ModelBuilder = class {
       ...this.ofType("aws_vpc_endpoint").flatMap((r) => this.interfaceEndpoint(r))
     ];
   }
+  natCache;
+  /**
+   * Every aws_nat_gateway in the plan. "You create a public NAT gateway in a public subnet
+   * and must associate an Elastic IP address with the NAT gateway at creation."
+   * https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html
+   */
+  natGateways() {
+    if (this.natCache) return this.natCache;
+    const out = /* @__PURE__ */ new Map();
+    for (const r of this.ofType("aws_nat_gateway").toSorted((a, b) => cmp(a.address, b.address))) {
+      const connectivity = isUnknown(r, ["connectivity_type"]) ? unknown(`${r.address}: connectivity_type is unknown until apply`) : known(str(r.values.connectivity_type) ?? "public");
+      const noEip = !isNull(r, "allocation_id") ? known(void 0) : known(`${r.address} has no Elastic IP (allocation_id)`);
+      const fail = (why) => ({ address: r.address, connectivity, noEip, subnet: unknown(why), subnetCidr: unknown(why), vpc: unknown(why), nacl: unknown(why), routeTable: unknown(why) });
+      if (r.values.availability_mode === "regional") {
+        out.set(r.address, fail(`${r.address} is a regional NAT gateway, which is not modeled yet`));
+        continue;
+      }
+      if (isNull(r, "subnet_id")) {
+        out.set(r.address, fail(`${r.address} has no subnet`));
+        continue;
+      }
+      const sub = this.refTo(r, "subnet_id", "aws_subnet");
+      const s = sub.ok ? this.get(sub.value) : void 0;
+      if (!sub.ok || !s) {
+        out.set(r.address, fail(sub.ok ? `${sub.value} is not in this plan` : sub.reason));
+        continue;
+      }
+      const vpcRef = this.refTo(s, "vpc_id", "aws_vpc");
+      const vpc = vpcRef.ok ? this.vpc(vpcRef.value) : unknown(vpcRef.reason);
+      out.set(r.address, {
+        address: r.address,
+        connectivity,
+        noEip,
+        subnet: known(s.address),
+        subnetCidr: subnetCidrOf(s),
+        vpc,
+        nacl: vpcRef.ok ? this.subnetNacl(s.address, vpcRef.value) : unknown(vpcRef.reason),
+        routeTable: vpc.ok ? this.subnetRouteTable(s.address, vpc.value) : unknown(vpc.reason)
+      });
+    }
+    this.natCache = out;
+    return out;
+  }
   fail(r, reason) {
     return { address: r.address, type: r.type, vpc: unknown(reason), subnet: unknown(reason), subnetCidr: unknown(reason), publicIp: unknown(reason), securityGroups: unknown(reason), nacl: unknown(reason), routeTable: unknown(reason) };
   }
@@ -2368,6 +2440,7 @@ var ModelBuilder = class {
       routeTable: this.subnetRouteTable(subnet, vpc.value),
       az: azOf(s),
       transit: this.transit(),
+      ...this.opts.egress ? { nats: this.natGateways() } : {},
       ...placement ? { placement } : {},
       via
     };
@@ -3308,6 +3381,252 @@ function azureCuts(vm) {
   return cuts;
 }
 
+// ../engine/src/egress.ts
+var EGRESS_SOURCES = /* @__PURE__ */ new Set(["aws_instance", "aws_ecs_service"]);
+var SG_DOC2 = "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html";
+var NACL_DOC2 = "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html";
+var DOC6 = {
+  "source-security-group": SG_DOC2,
+  "source-nacl-outbound": NACL_DOC2,
+  "source-route": "https://docs.aws.amazon.com/vpc/latest/userguide/route-tables-priority.html",
+  "public-ip": "https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Internet_Gateway.html",
+  "nat-gateway": "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html",
+  "source-nacl-inbound": "https://docs.aws.amazon.com/vpc/latest/userguide/custom-network-acl.html#nacl-ephemeral-ports"
+};
+var absent6 = { verdict: "absent", sources: [], hops: [], reason: "the resource does not exist on this side of the plan" };
+var protoMatches6 = (rule, p) => rule === "all" || rule === p;
+var cidrList = (set) => {
+  const list = setToCidrs(set);
+  return list.length > 6 ? `${list.slice(0, 6).join(", ")} and ${list.length - 6} more` : list.join(", ");
+};
+function ephemeral(rules, addrs, p) {
+  let full = addrs;
+  let some = EMPTY;
+  const texts = /* @__PURE__ */ new Set();
+  for (const seg of segment(EPHEMERAL, rules.map((r) => r.ports))) {
+    const r = naclEval(rules, addrs, p, seg);
+    full = intersect(full, r.allowed);
+    some = union(some, r.allowed);
+    r.texts.forEach((t) => texts.add(t));
+  }
+  return { full, some, text: [...texts].join("; ") };
+}
+function routeSplit(table, routes, addrs, igw) {
+  const sorted = routes.toSorted((a, b) => b.prefix - a.prefix);
+  const out = { igw: EMPTY, nat: /* @__PURE__ */ new Map(), undecided: EMPTY, why: [], texts: [], denied: [] };
+  let remaining = addrs;
+  for (const r of sorted.filter((x) => x.listUnresolved)) {
+    out.why.push(`${r.text}: ${r.listUnresolved}`);
+  }
+  for (const [i, route] of sorted.entries()) {
+    const m = intersect(remaining, route.cidr);
+    if (isEmpty(m)) continue;
+    if (sorted.some((o, j) => j !== i && equals(o.cidr, route.cidr))) return `${table.resource} has more than one route for the same destination`;
+    out.texts.push(route.text);
+    const t = route.target;
+    if (t.kind === "igw" && t.address === igw) out.igw = union(out.igw, m);
+    else if (t.kind === "igw") {
+      out.undecided = union(out.undecided, m);
+      out.why.push(`${route.text}: ${t.address} is not attached to this VPC in the plan`);
+    } else if (t.kind === "drop" && t.nat) {
+      if (!t.nat.ok) {
+        out.undecided = union(out.undecided, m);
+        out.why.push(t.nat.reason);
+      } else out.nat.set(t.nat.value, union(out.nat.get(t.nat.value) ?? EMPTY, m));
+    } else if (t.kind === "drop" && t.peering !== void 0) {
+      out.undecided = union(out.undecided, m);
+      out.why.push(`${route.text}: traffic through a vpc peering connection is not modeled yet`);
+    } else if (t.kind === "drop") out.denied.push(`${route.text}: ${t.why}`);
+    else if (t.kind === "local") out.denied.push(`${route.text}: the local route stays inside the VPC`);
+    else {
+      out.undecided = union(out.undecided, m);
+      out.why.push(t.kind === "unknown" ? t.reason : `${route.text}: traffic through a ${t.text} is not modeled yet`);
+    }
+    remaining = subtract(remaining, m);
+  }
+  if (!isEmpty(remaining)) out.denied.push(`${table.resource} has no route for ${cidrList(remaining)}`);
+  return out;
+}
+function natLeg(ep, nat, dests, p, ports) {
+  const deny = (rule) => ({ allowed: EMPTY, decision: "deny", rule });
+  const unknown4 = (rule) => ({ allowed: EMPTY, decision: "unknown", rule, undecided: rule });
+  if (!nat.connectivity.ok) return unknown4(nat.connectivity.reason);
+  if (!nat.subnet.ok) return unknown4(nat.subnet.reason);
+  if (nat.connectivity.value === "private") {
+    if (!nat.routeTable.ok) return unknown4(nat.routeTable.reason);
+    const t = nat.routeTable.value;
+    if (!t.routes.ok) return unknown4(t.routes.reason);
+    const vpcIgw = nat.vpc.ok && nat.vpc.value.igw.ok ? nat.vpc.value.igw.value : void 0;
+    const sp = routeSplit(t, t.routes.value, dests, vpcIgw);
+    if (typeof sp === "string") return unknown4(sp);
+    if (!isEmpty(sp.undecided) || sp.why.length) return unknown4(`${nat.address} is a private NAT gateway; ${sp.why.join("; ")}`);
+    return deny(`${nat.address} is a private NAT gateway: it has no public address, and the internet gateway drops its traffic`);
+  }
+  if (!nat.noEip.ok) return unknown4(nat.noEip.reason);
+  if (nat.noEip.value) return unknown4(`${nat.noEip.value}; AWS requires one for a public NAT gateway`);
+  if (!nat.nacl.ok) return unknown4(nat.nacl.reason);
+  if (!nat.vpc.ok) return unknown4(nat.vpc.reason);
+  const acl = nat.nacl.value;
+  if (!acl.ingress.ok) return unknown4(acl.ingress.reason);
+  if (!acl.egress.ok) return unknown4(acl.egress.reason);
+  const texts = [];
+  const sameSubnet = ep.subnet.ok && ep.subnet.value === nat.subnet.value;
+  if (!sameSubnet) {
+    if (!ep.subnetCidr.ok) return unknown4(ep.subnetCidr.reason);
+    const own = ep.subnetCidr.value;
+    const reqIn = naclEval(acl.ingress.value, own, p, ports);
+    if (!equals(reqIn.allowed, own)) return isEmpty(reqIn.allowed) ? deny(`${acl.resource} denies ${p}/${formatPorts([ports])} from the subnet of ${ep.address}: ${reqIn.texts.join("; ")}`) : unknown4(`${acl.resource} allows ${p}/${formatPorts([ports])} from only part of the subnet of ${ep.address}, and its address is not known before apply`);
+    const resOut = ephemeral(acl.egress.value, own, p);
+    if (!equals(resOut.full, own)) return isEmpty(resOut.some) ? deny(`${acl.resource} denies the response to the subnet of ${ep.address}: ${resOut.text}`) : unknown4(`${acl.resource} allows the response to the subnet of ${ep.address} only for some ports or addresses`);
+    texts.push(...reqIn.texts, resOut.text);
+  }
+  const reqOut = naclEval(acl.egress.value, dests, p, ports);
+  const resIn = ephemeral(acl.ingress.value, reqOut.allowed, p);
+  const passed = resIn.full;
+  texts.push(...reqOut.texts, resIn.text);
+  if (isEmpty(reqOut.allowed) || isEmpty(resIn.some)) return deny(`${acl.resource} on the NAT gateway's subnet denies the request or the response: ${texts.filter(Boolean).join("; ")}`);
+  if (isEmpty(passed)) return unknown4(`${acl.resource} on the NAT gateway's subnet allows the response only on some ports in ${formatPorts(EPHEMERAL)}; the result depends on the port the NAT gateway picks`);
+  if (!nat.routeTable.ok) return unknown4(nat.routeTable.reason);
+  const table = nat.routeTable.value;
+  if (!table.routes.ok) return unknown4(table.routes.reason);
+  const vpc = nat.vpc.value;
+  const igw = vpc.igw.ok ? vpc.igw.value : void 0;
+  if (!vpc.igw.ok) return unknown4(vpc.igw.reason);
+  const split = routeSplit(table, table.routes.value, passed, igw);
+  if (typeof split === "string") return unknown4(split);
+  texts.push(...split.texts);
+  const doubt = [...split.why, ...[...split.nat.keys()].map((k) => `${table.resource} sends traffic from ${nat.address} to another NAT gateway, ${k}`)];
+  const undecided = [...split.nat.values()].reduce(union, split.undecided);
+  if (isEmpty(split.igw)) return isEmpty(undecided) && !split.why.length ? deny(`${nat.address}: ${split.denied.join("; ") || `${table.resource} has no route to an internet gateway`}`) : unknown4(doubt.join("; "));
+  const someOnly = subtract(intersect(resIn.some, reqOut.allowed), passed);
+  const notes = [...doubt.length ? [`${cidrList(undecided)}: ${doubt.join("; ")}`] : [], ...!isEmpty(someOnly) ? [`responses from ${cidrList(someOnly)} pass ${acl.resource} only on some ephemeral ports`] : []];
+  return { allowed: split.igw, decision: equals(split.igw, dests) ? "allow" : "partial", rule: [`${nat.address} (public, ${nat.subnet.value})`, ...texts].filter(Boolean).join("; "), ...notes.length ? { undecided: notes.join("; ") } : {} };
+}
+function evaluateEgress(ep, p, ports) {
+  if (!ep) return absent6;
+  const hops = [];
+  const universe = internetOf(ep);
+  const portText = `${p}/${formatPorts([ports])}`;
+  const undecided = [];
+  const add = (hop, resource, decision, rule) => hops.push({ hop, resource, decision, rule, doc: DOC6[hop] ?? SG_DOC2 });
+  const stop = (verdict, reason) => ({ verdict, sources: [], hops, reason });
+  const unknownAt = (hop, resource, reason) => {
+    add(hop, resource, "unknown", reason);
+    return stop("unknown", reason);
+  };
+  const denyAt = (hop, resource, rule, reason = rule) => {
+    add(hop, resource, "deny", rule);
+    return stop("blocked", reason);
+  };
+  if (!ep.securityGroups.ok) return unknownAt("source-security-group", ep.address, ep.securityGroups.reason);
+  const groups = ep.securityGroups.value;
+  const names = groups.map((g) => g.address).join(", ") || "no security groups";
+  let dests = EMPTY;
+  const sgTexts = [];
+  const sgDoubt = [];
+  for (const g of groups) {
+    if (!g.egress.ok) return unknownAt("source-security-group", g.address, g.egress.reason);
+    for (const rule of g.egress.value) {
+      if (!protoMatches6(rule.protocol, p) || !contains(rule.ports, [ports])) continue;
+      if (rule.listUnresolved) sgDoubt.push(`${rule.text}: ${rule.listUnresolved}`);
+      const m = intersect(rule.sources, universe);
+      if (isEmpty(m)) continue;
+      dests = union(dests, m);
+      sgTexts.push(rule.text);
+    }
+  }
+  if (isEmpty(dests)) return sgDoubt.length ? unknownAt("source-security-group", names, sgDoubt.join("; ")) : denyAt("source-security-group", names, `no egress rule of ${names} allows ${portText} to the internet`);
+  if (sgDoubt.length) undecided.push(`destinations in ${sgDoubt.join("; ")}`);
+  add("source-security-group", names, equals(dests, universe) ? "allow" : "partial", sgTexts.join("; "));
+  if (!ep.nacl.ok) return unknownAt("source-nacl-outbound", ep.subnet.ok ? ep.subnet.value : ep.address, ep.nacl.reason);
+  const acl = ep.nacl.value;
+  if (!acl.egress.ok) return unknownAt("source-nacl-outbound", acl.resource, acl.egress.reason);
+  const out = naclEval(acl.egress.value, dests, p, ports);
+  if (isEmpty(out.allowed)) return denyAt("source-nacl-outbound", acl.resource, out.texts.join("; "), `${acl.resource} denies ${portText} to the internet`);
+  add("source-nacl-outbound", acl.resource, equals(out.allowed, dests) ? "allow" : "partial", out.texts.join("; "));
+  dests = out.allowed;
+  if (!ep.routeTable.ok) return unknownAt("source-route", ep.subnet.ok ? ep.subnet.value : ep.address, ep.routeTable.reason);
+  const table = ep.routeTable.value;
+  if (!table.routes.ok) return unknownAt("source-route", table.resource, table.routes.reason);
+  if (!ep.vpc.ok) return unknownAt("source-route", ep.address, ep.vpc.reason);
+  if (!ep.vpc.value.igw.ok) return unknownAt("source-route", ep.vpc.value.address, ep.vpc.value.igw.reason);
+  const split = routeSplit(table, table.routes.value, dests, ep.vpc.value.igw.value);
+  if (typeof split === "string") return unknownAt("source-route", table.resource, split);
+  const routed = [...split.nat.values()].reduce(union, split.igw);
+  if (isEmpty(routed)) {
+    if (!isEmpty(split.undecided) || split.why.length) return unknownAt("source-route", table.resource, split.why.join("; "));
+    return denyAt("source-route", table.resource, split.denied.join("; ") || `${table.resource} has no route to the internet`);
+  }
+  if (!isEmpty(split.undecided) || split.why.length) undecided.push(`${isEmpty(split.undecided) ? "some destinations" : cidrList(split.undecided)}: ${split.why.join("; ")}`);
+  add("source-route", table.resource, equals(routed, dests) ? "allow" : "partial", split.texts.join("; "));
+  let reached = EMPTY;
+  const failed = [];
+  if (!isEmpty(split.igw)) {
+    if (!ep.publicIp.ok) failed.push({ hop: "public-ip", resource: ep.address, decision: "unknown", rule: ep.publicIp.reason });
+    else if (!ep.publicIp.value) failed.push({ hop: "public-ip", resource: ep.address, decision: "deny", rule: `${ep.address} has no public IPv4 address, so the internet gateway does not carry its traffic` });
+    else {
+      add("public-ip", ep.address, "allow", ep.publicIp.value);
+      reached = union(reached, split.igw);
+    }
+  }
+  for (const [address, set] of [...split.nat.entries()].toSorted(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+    const nat = ep.nats?.get(address);
+    if (!nat) {
+      failed.push({ hop: "nat-gateway", resource: address, decision: "unknown", rule: `${address} is not in this plan` });
+      continue;
+    }
+    const leg = natLeg(ep, nat, set, p, ports);
+    if (leg.decision === "deny" || leg.decision === "unknown") failed.push({ hop: "nat-gateway", resource: address, decision: leg.decision, rule: leg.rule });
+    else {
+      add("nat-gateway", address, leg.decision, leg.rule);
+      reached = union(reached, leg.allowed);
+      if (leg.undecided) undecided.push(leg.undecided);
+    }
+  }
+  if (isEmpty(reached)) {
+    for (const f of failed) add(f.hop, f.resource, f.decision, f.rule);
+    const why = [...failed.map((f) => f.rule), ...!isEmpty(split.undecided) ? [`${cidrList(split.undecided)}: ${split.why.join("; ")}`] : []].join("; ");
+    return stop(failed.some((f) => f.decision === "unknown") || !isEmpty(split.undecided) ? "unknown" : "blocked", why);
+  }
+  for (const f of failed) if (f.decision === "unknown") undecided.push(f.rule);
+  if (!acl.ingress.ok) return unknownAt("source-nacl-inbound", acl.resource, acl.ingress.reason);
+  const back = ephemeral(acl.ingress.value, reached, p);
+  if (isEmpty(back.some)) return denyAt("source-nacl-inbound", acl.resource, back.text, `${acl.resource} denies the response from the internet on the ephemeral ports`);
+  if (isEmpty(back.full)) {
+    add("source-nacl-inbound", acl.resource, "unknown", back.text);
+    return stop("unknown", `${acl.resource} allows the response only on some ephemeral ports in ${formatPorts(EPHEMERAL)}; the result depends on the operating system of ${ep.address}`);
+  }
+  const someOnly = subtract(back.some, back.full);
+  if (!isEmpty(someOnly)) undecided.push(`responses from ${cidrList(someOnly)} pass ${acl.resource} only on some ephemeral ports`);
+  add("source-nacl-inbound", acl.resource, equals(back.full, reached) ? "allow" : "partial", back.text);
+  return { verdict: "allowed", sources: equals(back.full, universe) ? ["internet"] : setToCidrs(back.full), hops, reason: undecided.join("; ") };
+}
+function egressPorts(ep, p) {
+  if (!ep || !EGRESS_SOURCES.has(ep.type)) return EMPTY;
+  if (!ep.securityGroups.ok || ep.securityGroups.value.some((g) => !g.egress.ok)) return ALL_PORTS;
+  const universe = internetOf(ep);
+  let ports = EMPTY;
+  for (const g of ep.securityGroups.value) {
+    if (!g.egress.ok) continue;
+    for (const rule of g.egress.value) if (protoMatches6(rule.protocol, p) && (rule.listUnresolved || !isEmpty(intersect(rule.sources, universe)))) ports = union(ports, rule.ports);
+  }
+  return ports;
+}
+function egressCuts(ep) {
+  if (!ep) return [];
+  const cuts = [];
+  if (ep.securityGroups.ok) {
+    for (const g of ep.securityGroups.value) if (g.egress.ok) cuts.push(...g.egress.value.map((r) => r.ports));
+  }
+  if (ep.nacl.ok && ep.nacl.value.egress.ok) cuts.push(...ep.nacl.value.egress.value.map((r) => r.ports));
+  for (const nat of ep.nats?.values() ?? []) {
+    if (!nat.nacl.ok) continue;
+    if (nat.nacl.value.egress.ok) cuts.push(...nat.nacl.value.egress.value.map((r) => r.ports));
+    if (nat.nacl.value.ingress.ok) cuts.push(...nat.nacl.value.ingress.value.map((r) => r.ports));
+  }
+  return cuts;
+}
+
 // ../engine/src/transport.ts
 var ALB_DOC = "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/describe-ssl-policies.html";
 var NLB_DOC = "https://docs.aws.amazon.com/elasticloadbalancing/latest/network/describe-ssl-policies.html";
@@ -3442,14 +3761,18 @@ function changeOf(before, after) {
   if (a === "allowed" && b === "allowed") return "changed";
   return "unchanged";
 }
-function endpointsOf(snap) {
+function endpointsOf(snap, egress) {
   const out = /* @__PURE__ */ new Map();
-  for (const e of new ModelBuilder(snap).endpoints()) out.set(e.address, [...out.get(e.address) ?? [], e]);
+  for (const e of new ModelBuilder(snap, { egress }).endpoints()) out.set(e.address, [...out.get(e.address) ?? [], e]);
   return out;
 }
 function evaluateAll(list, p, ports) {
   if (!list?.length) return evaluate(void 0, p, ports);
   return combine(list.map((e) => evaluate(e, p, ports)), list.map((e) => e.subnet.ok ? e.subnet.value : "unknown subnet"), list[0]?.placement);
+}
+function evaluateEgressAll(list, p, ports) {
+  if (!list?.length) return evaluateEgress(void 0, p, ports);
+  return combine(list.map((e) => evaluateEgress(e, p, ports)), list.map((e) => e.subnet.ok ? e.subnet.value : "unknown subnet"), list[0]?.placement);
 }
 function evaluateAll6(list, p, ports) {
   if (!list?.length) return evaluate6(void 0, p, ports);
@@ -3511,7 +3834,7 @@ function notesFor(before, after) {
 }
 function analyze(plan, limits = {}) {
   try {
-    return analyzePlan(plan, { paths: 0, segments: 0, pairs: 0, maxPaths: limits.maxPaths ?? MAX_PATHS, maxSegments: limits.maxSegments ?? MAX_SEGMENTS, maxPairs: limits.maxPairs ?? MAX_PAIRS });
+    return analyzePlan(plan, { paths: 0, segments: 0, pairs: 0, maxPaths: limits.maxPaths ?? MAX_PATHS, maxSegments: limits.maxSegments ?? MAX_SEGMENTS, maxPairs: limits.maxPairs ?? MAX_PAIRS, egress: limits.egress === true });
   } catch (e) {
     if (isStackOverflow(e)) throw new PlanError("The plan is nested too deeply to analyze.");
     throw e;
@@ -3574,8 +3897,8 @@ function run(plan, budget, pins) {
     return out;
   };
   const { before, after } = parsePlan(plan, pins);
-  const epBefore = endpointsOf(before);
-  const epAfter = endpointsOf(after);
+  const epBefore = endpointsOf(before, budget.egress);
+  const epAfter = endpointsOf(after, budget.egress);
   const addresses = [.../* @__PURE__ */ new Set([...epBefore.keys(), ...epAfter.keys()])].toSorted(cmp);
   const paths = [];
   for (const address of addresses) {
@@ -3636,6 +3959,27 @@ function run(plan, budget, pins) {
           before: (p, seg) => evaluatePairs(fb, tb, p, seg),
           after: (p, seg) => evaluatePairs(fa, ta, p, seg),
           risk: () => [.../* @__PURE__ */ new Set([...deleteFirst(fa, after, false), ...deleteFirst(ta, after, false)])].toSorted(cmp)
+        })
+      );
+    }
+  }
+  if (budget.egress) {
+    for (const address of addresses) {
+      const b = epBefore.get(address);
+      const a = epAfter.get(address);
+      paths.push(
+        ...pathsOf({
+          id: `${address}->internet`,
+          from: address,
+          fromType: (a ?? b)?.[0]?.type ?? "",
+          direction: "outbound",
+          to: "internet",
+          toType: "internet",
+          candidates: (p) => [...b ?? [], ...a ?? []].map((e) => egressPorts(e, p)).reduce(union, []),
+          cuts: [...b ?? [], ...a ?? []].flatMap(egressCuts),
+          before: (p, seg) => evaluateEgressAll(b, p, seg),
+          after: (p, seg) => evaluateEgressAll(a, p, seg),
+          risk: () => []
         })
       );
     }
@@ -3723,7 +4067,7 @@ function pathsWithin(spec, budget) {
       if (!run3) return;
       const ports = formatPorts([run3.ports]);
       const risk = run3.before.verdict === "allowed" && run3.after.verdict === "allowed" ? spec.risk() : [];
-      out.push({ id: `${spec.id}:${p}:${ports}`, from: spec.from, ...spec.fromType !== void 0 ? { fromType: spec.fromType } : {}, ...spec.family ? { family: spec.family } : {}, ...spec.provider ? { provider: spec.provider } : {}, to: spec.to, toType: spec.toType, protocol: p, ports, change: changeOf(run3.before, run3.after), before: run3.before, after: run3.after, ...risk.length ? { outageRisk: risk } : {} });
+      out.push({ id: `${spec.id}:${p}:${ports}`, from: spec.from, ...spec.fromType !== void 0 ? { fromType: spec.fromType } : {}, ...spec.direction ? { direction: spec.direction } : {}, ...spec.family ? { family: spec.family } : {}, ...spec.provider ? { provider: spec.provider } : {}, to: spec.to, toType: spec.toType, protocol: p, ports, change: changeOf(run3.before, run3.after), before: run3.before, after: run3.after, ...risk.length ? { outageRisk: risk } : {} });
       run3 = void 0;
     };
     for (const seg of segment(spec.candidates(p), spec.cuts)) {

@@ -66,7 +66,7 @@ export type RouteTarget =
   /** `tgw`: for a route to a transit gateway, the aws_ec2_transit_gateway it names. */
   | { kind: "other"; text: string; tgw?: Known<string> }
   /** A target that never carries traffic back to the internet: NAT gateway, peering, blackhole. */
-  | { kind: "drop"; text: string; why: string; peering?: Known<string> }
+  | { kind: "drop"; text: string; why: string; peering?: Known<string>; nat?: Known<string> }
   | { kind: "unknown"; reason: string };
 
 export interface Route {
@@ -144,6 +144,20 @@ export interface Vpc {
   via?: string[];
 }
 
+/** A NAT gateway, for paths to the internet (docs/semantics/egress.md). */
+export interface NatGateway {
+  address: string;
+  /** "public" (the default) or "private". */
+  connectivity: Known<string>;
+  /** Why the NAT gateway has no Elastic IP, or undefined when it has one. */
+  noEip: Known<string | undefined>;
+  subnet: Known<string>;
+  subnetCidr: Known<IntervalSet>;
+  vpc: Known<Vpc>;
+  nacl: Known<Nacl>;
+  routeTable: Known<RouteTable>;
+}
+
 export interface Endpoint {
   address: string;
   type: string;
@@ -161,6 +175,8 @@ export interface Endpoint {
   az?: Known<string>;
   /** Transit gateways in the plan, for paths between VPCs. */
   transit?: Known<Transit>;
+  /** NAT gateways in the plan, by address, for paths to the internet. */
+  nats?: Map<string, NatGateway>;
   /** For endpoints with several possible subnets: why placements can differ. */
   placement?: string;
   via?: string[];
@@ -338,7 +354,14 @@ export class ModelBuilder {
   /** Unmodeled resources whose target cannot be resolved: they may change anything of their kind. */
   private readonly touchesAnything: Resource[] = [];
 
-  constructor(private readonly snap: Snapshot) {
+  /**
+   * `egress`: resolve NAT gateways for paths to the internet. Off, the model reads nothing
+   * about them, so a run without egress is the same as before ADR 0013 (no new ambiguity keys).
+   */
+  constructor(
+    private readonly snap: Snapshot,
+    private readonly opts: { egress?: boolean } = {},
+  ) {
     this.indexRuleResources();
     for (const r of snap.resources.values()) {
       if (!UNMODELED.has(r.type)) continue;
@@ -739,7 +762,7 @@ export class ModelBuilder {
     const t = typeOf(gw.value);
     if (t === "aws_internet_gateway") return { kind: "igw", address: gw.value };
     // Older configurations put a NAT gateway ID in gateway_id.
-    if (t === "aws_nat_gateway") return dropOf("nat_gateway_id") as RouteTarget;
+    if (t === "aws_nat_gateway") return { ...(dropOf("nat_gateway_id") as Extract<RouteTarget, { kind: "drop" }>), ...(this.opts.egress ? { nat: known(gw.value) } : {}) };
     return { kind: "other", text: t.replace(/^aws_/, "").replaceAll("_", " ") };
   }
 
@@ -783,6 +806,11 @@ export class ModelBuilder {
       if (other === "vpc_peering_connection_id" && target.kind === "drop") {
         const id = r.values.vpc_peering_connection_id;
         target = { ...target, peering: !isUnknown(r, ["vpc_peering_connection_id"]) && typeof id === "string" ? this.peeringById(r, id) : this.refTo(r, "vpc_peering_connection_id", "aws_vpc_peering_connection") };
+      }
+      if (other === "nat_gateway_id" && target.kind === "drop" && this.opts.egress) {
+        const id = r.values.nat_gateway_id;
+        const byId = !isUnknown(r, ["nat_gateway_id"]) && typeof id === "string" ? this.snap.byId.get(id) : undefined;
+        target = { ...target, nat: byId ? known(byId) : !isUnknown(r, ["nat_gateway_id"]) && typeof id === "string" ? unknown(`${r.address}: NAT gateway ${id} is not in this plan`) : this.refTo(r, "nat_gateway_id", "aws_nat_gateway") };
       }
       if (other === "transit_gateway_id" && target.kind === "other") {
         const id = r.values.transit_gateway_id;
@@ -1110,6 +1138,13 @@ export class ModelBuilder {
       if (str(raw[key]) || isUnknown(r, [...path, key])) {
         const d = dropOf(key);
         if (d?.kind === "drop" && key === "vpc_peering_connection_id") return { ...d, peering: this.inlinePeering(r, raw, path) };
+        if (d?.kind === "drop" && key === "nat_gateway_id" && this.opts.egress) {
+          const id = raw.nat_gateway_id;
+          const byId = !isUnknown(r, [...path, "nat_gateway_id"]) && typeof id === "string" ? this.snap.byId.get(id) : undefined;
+          const refs = r.otherRefs.has("route") ? [] : fromConfig(this.snap, r, "route", "aws_nat_gateway");
+          const nat = byId ? known(byId) : typeof id === "string" && !isUnknown(r, [...path, "nat_gateway_id"]) ? unknown<string>(`${r.address}: NAT gateway ${id} is not in this plan`) : refs.length === 1 && refs[0]?.kind === "resource" ? known(refs[0].address) : unknown<string>(`${r.address}: the NAT gateway of a route is unknown until apply`);
+          return { ...d, nat };
+        }
         if (key === "transit_gateway_id") {
           const id = raw.transit_gateway_id;
           const refs = r.otherRefs.has("route") ? [] : fromConfig(this.snap, r, "route", "aws_ec2_transit_gateway");
@@ -1505,6 +1540,52 @@ export class ModelBuilder {
     ];
   }
 
+  private natCache: Map<string, NatGateway> | undefined;
+
+  /**
+   * Every aws_nat_gateway in the plan. "You create a public NAT gateway in a public subnet
+   * and must associate an Elastic IP address with the NAT gateway at creation."
+   * https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html
+   */
+  private natGateways(): Map<string, NatGateway> {
+    if (this.natCache) return this.natCache;
+    const out = new Map<string, NatGateway>();
+    for (const r of this.ofType("aws_nat_gateway").toSorted((a, b) => cmp(a.address, b.address))) {
+      const connectivity: Known<string> = isUnknown(r, ["connectivity_type"]) ? unknown(`${r.address}: connectivity_type is unknown until apply`) : known(str(r.values.connectivity_type) ?? "public");
+      const noEip: Known<string | undefined> = !isNull(r, "allocation_id") ? known(undefined) : known(`${r.address} has no Elastic IP (allocation_id)`);
+      const fail = (why: string): NatGateway => ({ address: r.address, connectivity, noEip, subnet: unknown(why), subnetCidr: unknown(why), vpc: unknown(why), nacl: unknown(why), routeTable: unknown(why) });
+      // Regional NAT gateways have no subnet; they are not modeled yet (docs/semantics/egress.md).
+      if (r.values.availability_mode === "regional") {
+        out.set(r.address, fail(`${r.address} is a regional NAT gateway, which is not modeled yet`));
+        continue;
+      }
+      if (isNull(r, "subnet_id")) {
+        out.set(r.address, fail(`${r.address} has no subnet`));
+        continue;
+      }
+      const sub = this.refTo(r, "subnet_id", "aws_subnet");
+      const s = sub.ok ? this.get(sub.value) : undefined;
+      if (!sub.ok || !s) {
+        out.set(r.address, fail(sub.ok ? `${sub.value} is not in this plan` : sub.reason));
+        continue;
+      }
+      const vpcRef = this.refTo(s, "vpc_id", "aws_vpc");
+      const vpc = vpcRef.ok ? this.vpc(vpcRef.value) : unknown<Vpc>(vpcRef.reason);
+      out.set(r.address, {
+        address: r.address,
+        connectivity,
+        noEip,
+        subnet: known(s.address),
+        subnetCidr: subnetCidrOf(s),
+        vpc,
+        nacl: vpcRef.ok ? this.subnetNacl(s.address, vpcRef.value) : unknown(vpcRef.reason),
+        routeTable: vpc.ok ? this.subnetRouteTable(s.address, vpc.value) : unknown(vpc.reason),
+      });
+    }
+    this.natCache = out;
+    return out;
+  }
+
   private fail(r: Resource, reason: string): Endpoint {
     return { address: r.address, type: r.type, vpc: unknown(reason), subnet: unknown(reason), subnetCidr: unknown(reason), publicIp: unknown(reason), securityGroups: unknown(reason), nacl: unknown(reason), routeTable: unknown(reason) };
   }
@@ -1530,6 +1611,7 @@ export class ModelBuilder {
       routeTable: this.subnetRouteTable(subnet, vpc.value),
       az: azOf(s),
       transit: this.transit(),
+      ...(this.opts.egress ? { nats: this.natGateways() } : {}),
       ...(placement ? { placement } : {}),
       via,
     };

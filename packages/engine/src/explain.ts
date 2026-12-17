@@ -103,6 +103,7 @@ export const HOP_HELP: Record<ColumnKey, string> = {
   "target-nacl-outbound": "The target subnet's firewall for the reply, outgoing, on an ephemeral port (1024 to 65535).",
   "source-nacl-inbound": "The source subnet's firewall for the reply, incoming, on an ephemeral port (1024 to 65535).",
   "target-route": "Can the reply find its way back? The target's route table must use the local route to the source's subnet.",
+  "nat-gateway": "A NAT gateway lets private resources open connections to the internet. It must be public, have an Elastic IP, and route to the internet gateway; its subnet's firewall must allow the traffic both ways.",
   nsg: "Azure network security groups: the subnet's, then the network interface's. The lowest priority number that matches decides; both must allow.",
   firewall: "Google Cloud VPC firewall rules of the network. The lowest priority number that matches decides; a deny wins a tie; no match is denied.",
 };

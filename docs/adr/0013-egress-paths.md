@@ -21,7 +21,11 @@ depend on such paths. Reviewers cannot see them in a plan diff today.
 - Mark them with an optional `Path.direction: "outbound"`. `to` is `"internet"`.
   `Outcome.sources` holds the destinations, so the diff, the change kinds, and the
   "widened" check work without new code. The result format stays `0.2`: the field is
-  additive, and only a plan with an egress rule to a public address gets new paths.
+  additive, and only a run with egress turned on gets new paths.
+- Opt-in for now: `analyze(plan, { egress: true })`, CLI `--egress`. Most test fixtures
+  allow all egress, so turning it on by default would change about 20 `expected.json`
+  files, and each change needs an oracle note (AGENTS.md). The default can change in a
+  later release, together with those notes and fixtures for NAT gateways.
 - The default gate (`added`) does not fail on outbound paths. `changed` does, as for
   paths inside the VPC. Almost every Terraform group allows all egress; failing the
   default gate on it would make users turn vpcdiff off.

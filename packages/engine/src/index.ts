@@ -8,6 +8,7 @@ import { AzureModel, type AzVm } from "./azure/model.js";
 import { formatPorts, union, type IntervalSet, type Range } from "./intervals.js";
 import { ModelBuilder, type Endpoint } from "./model.js";
 import { cmp, parsePlan, PlanError, type Ambiguity, type Snapshot } from "./plan.js";
+import { egressCuts, egressPorts, evaluateEgress } from "./egress.js";
 import { withTransport } from "./transport.js";
 import { RESULT_FORMAT, type Change, type Note, type Outcome, type Path, type Protocol, type Result } from "./types.js";
 
@@ -34,6 +35,8 @@ interface Budget {
   maxPaths: number;
   maxSegments: number;
   maxPairs: number;
+  /** Check paths from endpoints to the internet (ADR 0013). Off by default. */
+  egress: boolean;
 }
 
 /** True for the error a recursive walk throws when the plan's JSON is nested too deeply. */
@@ -109,9 +112,9 @@ function changeOf(before: Outcome, after: Outcome): Change {
 }
 
 /** Endpoints by address; RDS and load balancers have one entry per possible subnet. */
-function endpointsOf(snap: Snapshot): Map<string, Endpoint[]> {
+function endpointsOf(snap: Snapshot, egress: boolean): Map<string, Endpoint[]> {
   const out = new Map<string, Endpoint[]>();
-  for (const e of new ModelBuilder(snap).endpoints()) out.set(e.address, [...(out.get(e.address) ?? []), e]);
+  for (const e of new ModelBuilder(snap, { egress }).endpoints()) out.set(e.address, [...(out.get(e.address) ?? []), e]);
   return out;
 }
 
@@ -119,6 +122,12 @@ function endpointsOf(snap: Snapshot): Map<string, Endpoint[]> {
 function evaluateAll(list: Endpoint[] | undefined, p: Protocol, ports: Range): Outcome {
   if (!list?.length) return evaluate(undefined, p, ports);
   return combine(list.map((e) => evaluate(e, p, ports)), list.map((e) => (e.subnet.ok ? e.subnet.value : "unknown subnet")), list[0]?.placement);
+}
+
+/** A path to the internet for all placements of an endpoint. */
+function evaluateEgressAll(list: Endpoint[] | undefined, p: Protocol, ports: Range): Outcome {
+  if (!list?.length) return evaluateEgress(undefined, p, ports);
+  return combine(list.map((e) => evaluateEgress(e, p, ports)), list.map((e) => (e.subnet.ok ? e.subnet.value : "unknown subnet")), list[0]?.placement);
 }
 
 /** IPv6 from the internet for all placements of an endpoint. */
@@ -205,9 +214,9 @@ function notesFor(before: Snapshot, after: Snapshot): Note[] {
  * Internet-to-resource reachability before and after a Terraform plan.
  * `plan` is the parsed output of `terraform show -json <planfile>`.
  */
-export function analyze(plan: unknown, limits: { maxPaths?: number; maxSegments?: number; maxPairs?: number } = {}): Result {
+export function analyze(plan: unknown, limits: { maxPaths?: number; maxSegments?: number; maxPairs?: number; egress?: boolean } = {}): Result {
   try {
-    return analyzePlan(plan, { paths: 0, segments: 0, pairs: 0, maxPaths: limits.maxPaths ?? MAX_PATHS, maxSegments: limits.maxSegments ?? MAX_SEGMENTS, maxPairs: limits.maxPairs ?? MAX_PAIRS });
+    return analyzePlan(plan, { paths: 0, segments: 0, pairs: 0, maxPaths: limits.maxPaths ?? MAX_PATHS, maxSegments: limits.maxSegments ?? MAX_SEGMENTS, maxPairs: limits.maxPairs ?? MAX_PAIRS, egress: limits.egress === true });
   } catch (e) {
     // Deeply nested JSON overflows the stack in a recursive walk: still a plan we cannot read.
     // Any other RangeError is a defect in the engine and must stay visible, not get a wrong cause.
@@ -291,8 +300,8 @@ function run(plan: unknown, budget: Budget, pins: ReadonlyMap<string, string>): 
     return out;
   };
   const { before, after } = parsePlan(plan, pins);
-  const epBefore = endpointsOf(before);
-  const epAfter = endpointsOf(after);
+  const epBefore = endpointsOf(before, budget.egress);
+  const epAfter = endpointsOf(after, budget.egress);
   const addresses = [...new Set([...epBefore.keys(), ...epAfter.keys()])].toSorted(cmp);
   const paths: Path[] = [];
 
@@ -361,6 +370,29 @@ function run(plan: unknown, budget: Budget, pins: ReadonlyMap<string, string>): 
           before: (p, seg) => evaluatePairs(fb, tb, p, seg),
           after: (p, seg) => evaluatePairs(fa, ta, p, seg),
           risk: () => [...new Set([...deleteFirst(fa, after, false), ...deleteFirst(ta, after, false)])].toSorted(cmp),
+        }),
+      );
+    }
+  }
+
+  // From each endpoint to the internet, when asked for (docs/semantics/egress.md, ADR 0013).
+  if (budget.egress) {
+    for (const address of addresses) {
+      const b = epBefore.get(address);
+      const a = epAfter.get(address);
+      paths.push(
+        ...pathsOf({
+          id: `${address}->internet`,
+          from: address,
+          fromType: (a ?? b)?.[0]?.type ?? "",
+          direction: "outbound",
+          to: "internet",
+          toType: "internet",
+          candidates: (p) => [...(b ?? []), ...(a ?? [])].map((e) => egressPorts(e, p)).reduce(union, []),
+          cuts: [...(b ?? []), ...(a ?? [])].flatMap(egressCuts),
+          before: (p, seg) => evaluateEgressAll(b, p, seg),
+          after: (p, seg) => evaluateEgressAll(a, p, seg),
+          risk: () => [],
         }),
       );
     }
@@ -461,6 +493,7 @@ interface PathSpec {
   family?: "ipv6";
   provider?: "gcp" | "azure";
   fromType?: string;
+  direction?: "outbound";
   to: string;
   toType: string;
   candidates: (p: Protocol) => IntervalSet;
@@ -479,7 +512,7 @@ function pathsWithin(spec: PathSpec, budget: Budget): Path[] {
       if (!run) return;
       const ports = formatPorts([run.ports]);
       const risk = run.before.verdict === "allowed" && run.after.verdict === "allowed" ? spec.risk() : [];
-      out.push({ id: `${spec.id}:${p}:${ports}`, from: spec.from, ...(spec.fromType !== undefined ? { fromType: spec.fromType } : {}), ...(spec.family ? { family: spec.family } : {}), ...(spec.provider ? { provider: spec.provider } : {}), to: spec.to, toType: spec.toType, protocol: p, ports, change: changeOf(run.before, run.after), before: run.before, after: run.after, ...(risk.length ? { outageRisk: risk } : {}) });
+      out.push({ id: `${spec.id}:${p}:${ports}`, from: spec.from, ...(spec.fromType !== undefined ? { fromType: spec.fromType } : {}), ...(spec.direction ? { direction: spec.direction } : {}), ...(spec.family ? { family: spec.family } : {}), ...(spec.provider ? { provider: spec.provider } : {}), to: spec.to, toType: spec.toType, protocol: p, ports, change: changeOf(run.before, run.after), before: run.before, after: run.after, ...(risk.length ? { outageRisk: risk } : {}) });
       run = undefined;
     };
     for (const seg of segment(spec.candidates(p), spec.cuts)) {
