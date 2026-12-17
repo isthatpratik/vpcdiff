@@ -17,8 +17,9 @@ import { EXAMPLES } from "../examples.ts";
 import { CHANGE_HELP, changeWords, HOP_HELP, hopHelp, pathMarkdown, planMarkdown, planVerdict, portLabel, SCOPE, serviceOf, severityOf, verdictOf, type Tone, sourcesText, KEY_EXCHANGE_TEXT, transportChanged } from "@vpcdiff/engine/explain";
 import { announce, Announcer, CopyButton } from "./copy.tsx";
 import { waiverEntry, WAIVER_DAYS } from "./waiver.ts";
+import { outboundCount, withoutOutbound } from "./outbound.ts";
 import { clearPlace, keptFile, placeExample, placeFile, placePath, readPlace } from "./place.ts";
-import { isInternet, lanesOf, rowsDiffer, type Cell, type CellState, type Column, type ColumnKey } from "@vpcdiff/engine/lanes";
+import { isInternet, isOutbound, lanesOf, rowsDiffer, type Cell, type CellState, type Column, type ColumnKey } from "@vpcdiff/engine/lanes";
 import { Wordmark } from "../shared/brand.tsx";
 import { GithubLink } from "../shared/github.tsx";
 import { ThemeToggle } from "../shared/theme.tsx";
@@ -155,7 +156,7 @@ export function App() {
             />
           )}
           {state.kind === "loading" && <Busy />}
-          {state.kind === "ready" && <Workspace key={state.name} name={state.name} result={state.result} sha256={state.sha256} initialPath={state.path} />}
+          {state.kind === "ready" && <OutboundSwitch key={state.name} name={state.name} result={state.result} sha256={state.sha256} initialPath={state.path} />}
         </main>
         {touring === "on" && state.kind === "ready" && <Tour steps={VIEWER_TOUR} onClose={() => setTouring("off")} />}
         <div
@@ -409,7 +410,17 @@ function sourcesOf(path: Path): string[] {
   return path.after.verdict === "allowed" ? path.after.sources : path.before.verdict === "allowed" ? path.before.sources : [];
 }
 
-function Workspace({ name, result, sha256: hash, initialPath }: { name: string; result: Result; sha256?: string | undefined; initialPath?: string | undefined }) {
+type WorkspaceProps = { name: string; result: Result; sha256?: string | undefined; initialPath?: string | undefined };
+
+/** Holds the full result and shows outbound paths only when turned on (app/outbound.ts). */
+function OutboundSwitch(props: WorkspaceProps) {
+  const total = useMemo(() => outboundCount(props.result), [props.result]);
+  const [on, setOn] = useState(() => (props.initialPath ?? "").includes("->internet:"));
+  const shown = useMemo(() => (on ? props.result : withoutOutbound(props.result)), [on, props.result]);
+  return <Workspace {...props} result={shown} outbound={total ? { on, count: total, toggle: () => setOn((x) => !x) } : undefined} />;
+}
+
+function Workspace({ name, result, sha256: hash, initialPath, outbound }: WorkspaceProps & { outbound?: { on: boolean; count: number; toggle: () => void } | undefined }) {
   const remembered = initialPath ? result.paths.find((p) => p.id === initialPath) : undefined;
   // A remembered path that the Changes view hides opens with All, so it stays open.
   const [filter, setFilter] = useState<Filter>(remembered && remembered.change === "unchanged" && !remembered.outageRisk?.length && !transportChanged(remembered) ? "all" : "changes");
@@ -558,6 +569,18 @@ function Workspace({ name, result, sha256: hash, initialPath }: { name: string; 
                   />
                 </div>
               </Tooltip>
+              {outbound && (
+                <Tooltip content="Paths from instances and ECS services to the internet: where data can leave the VPC. Off by default, like --egress in the CLI.">
+                  <button
+                    type="button"
+                    aria-pressed={outbound.on}
+                    onClick={outbound.toggle}
+                    className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[6px] px-2.5 text-litt-caption transition-[background-color,box-shadow,scale] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-litt-fg hover:bg-litt-surface-2 active:scale-[0.97] ${outbound.on ? "bg-litt-surface-2 text-litt-fg shadow-[inset_0_0_0_1px_var(--litt-fg-subtle)]" : "text-litt-fg-muted shadow-[inset_0_0_0_1px_var(--litt-line)]"}`}
+                  >
+                    Outbound · <span className="tabular-nums">{outbound.count}</span>
+                  </button>
+                </Tooltip>
+              )}
               {result.paths.length > 0 && (
                 <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[6px] border border-litt-line-strong px-2.5 focus-within:border-litt-fg-subtle focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-litt-fg sm:w-56 sm:flex-none">
                   <SearchIcon aria-hidden="true" className="size-4 shrink-0 text-litt-fg-subtle" />
@@ -713,8 +736,10 @@ function PathCard({ path, open, onToggle }: { path: Path; open: boolean; onToggl
   const v = verdictOf(path);
   const src = sourcesOf(path);
   const body = `path-${path.id}`;
+  const outbound = isOutbound(path);
+  // Outbound paths name both ends like a path inside the VPC: the source, then the internet.
   const inside = !isInternet(path);
-  const label = path.change === "unchanged" ? unchangedLabel(path) : ((inside && INSIDE_WORD[path.change]) || CHANGE_WORD[path.change]);
+  const label = path.change === "unchanged" ? unchangedLabel(path) : outbound ? (OUTBOUND_WORD[path.change] ?? CHANGE_WORD[path.change]) : (inside && INSIDE_WORD[path.change]) || CHANGE_WORD[path.change];
   return (
     <article className={`rounded-xl border transition-colors duration-200 ${open ? "border-litt-line-strong" : "border-litt-line hover:border-litt-line-strong"}`} aria-labelledby={`${body}-title`}>
       <h2 id={`${body}-title`} className={`sticky top-0 z-20 rounded-t-xl bg-litt-canvas ${open ? "border-b border-litt-line" : "rounded-b-xl"}`}>
@@ -729,14 +754,14 @@ function PathCard({ path, open, onToggle }: { path: Path; open: boolean; onToggl
           <ArrowRightIcon aria-hidden="true" className={`size-3.5 shrink-0 text-litt-fg-subtle transition-transform duration-300 ${EASE} group-hover:text-litt-fg motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
           <span className="grid min-w-0 flex-1 gap-0.5 sm:flex sm:items-center sm:gap-3">
             <span className="flex min-w-0 items-center gap-2">
-              <TargetIcon type={path.toType} className="size-4" />
+              <TargetIcon type={outbound ? (path.fromType ?? path.toType) : path.toType} className="size-4" />
               {!inside && <span className="sr-only">internet to </span>}
               <span className="truncate font-litt-mono text-litt-small text-litt-fg">{inside ? <>{path.from} <span aria-hidden="true" className="text-litt-fg-subtle">→</span><span className="sr-only">to</span> {path.to}</> : path.to}</span>
             </span>
             <span className="flex min-w-0 flex-wrap items-center gap-x-2 pl-6 font-litt-mono text-litt-caption text-litt-fg-muted sm:pl-0">
               <span>{portLabel(path)}</span>
               {path.family === "ipv6" && <span className="rounded-[4px] border border-litt-line px-1.5 font-sans text-litt-fg-muted">IPv6</span>}
-              {inside ? <span className="font-sans text-litt-fg-subtle">inside the VPC</span> : src.length > 0 && <span className="text-litt-fg-subtle">from {src.includes("internet") ? (path.family === "ipv6" ? "::/0" : "0.0.0.0/0") : sourcesText(src, path.family, path.provider)}</span>}
+              {outbound ? src.length > 0 && <span className="text-litt-fg-subtle">to {src.includes("internet") ? "0.0.0.0/0" : sourcesText(src)}</span> : inside ? <span className="font-sans text-litt-fg-subtle">inside the VPC</span> : src.length > 0 && <span className="text-litt-fg-subtle">from {src.includes("internet") ? (path.family === "ipv6" ? "::/0" : "0.0.0.0/0") : sourcesText(src, path.family, path.provider)}</span>}
             </span>
           </span>
           <span className="hidden shrink-0 text-litt-caption text-litt-fg-subtle md:inline">{changeWords(path)}</span>
@@ -757,6 +782,7 @@ function PathCard({ path, open, onToggle }: { path: Path; open: boolean; onToggl
 const CHANGE_WORD: Partial<Record<Path["change"], string>> = { added: "Opened", removed: "Closed", changed: "Sources changed", unknown: "Unknown" };
 /** Inside the VPC a closed path is usually traffic the application needs, so it reads "Cut". */
 const INSIDE_WORD: Partial<Record<Path["change"], string>> = { removed: "Cut" };
+const OUTBOUND_WORD: Partial<Record<Path["change"], string>> = { added: "Outbound opened", removed: "Outbound cut", changed: "Outbound changed" };
 
 /* --------------------------------------------------------------- detail */
 
@@ -1009,8 +1035,8 @@ function PathBody({ path }: { path: Path }) {
     <div className="grid animate-[detail-in_260ms_cubic-bezier(0.22,1,0.36,1)] gap-5 p-4 motion-reduce:animate-none sm:p-5 [&>*]:min-w-0">
         <p className="flex flex-wrap items-center gap-x-3 gap-y-2 text-litt-caption text-litt-fg-subtle">
           <span className="flex items-center gap-2">
-            <TargetIcon type={path.toType} className="size-4" />
-            {TYPE_NAME[path.toType] ?? path.toType}
+            <TargetIcon type={isOutbound(path) ? (path.fromType ?? path.toType) : path.toType} className="size-4" />
+            {isOutbound(path) ? `${TYPE_NAME[path.fromType ?? ""] ?? path.fromType ?? ""} to the internet` : (TYPE_NAME[path.toType] ?? path.toType)}
           </span>
           {path.change !== "unchanged" && isInternet(path) ? <ChangeTag change={path.change} /> : <span className={`rounded-[4px] border border-litt-line px-2 py-0.5 ${TONE_TEXT[verdictOf(path).tone]}`}>{path.change === "unchanged" ? unchangedLabel(path) : verdictOf(path).title}</span>}
           <span className="text-litt-small md:hidden">{changeWords(path)}</span>

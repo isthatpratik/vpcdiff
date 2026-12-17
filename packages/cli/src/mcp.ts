@@ -27,6 +27,7 @@ const TOOLS = [
         plan_json: { type: "string", description: "The plan JSON itself, as a string. Use instead of plan_path." },
         fail_on: { type: "string", enum: FAIL_ON, description: "Which changes fail the check (default: added)." },
         all: { type: "boolean", description: "Also list unchanged paths (default: false)." },
+        egress: { type: "boolean", description: "Also check paths from instances and ECS services to the internet (default: false)." },
       },
       additionalProperties: false,
     },
@@ -92,7 +93,7 @@ export function createServer(opts: ServerOptions) {
     }
     let result;
     try {
-      result = withoutControls(analyze(plan));
+      result = withoutControls(analyze(plan, { egress: args.egress === true }));
     } catch (e) {
       throw new ToolError(e instanceof PlanError ? e.message : String(e));
     }

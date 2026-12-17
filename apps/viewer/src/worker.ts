@@ -17,7 +17,8 @@ scope.onmessage = (e) => {
     return;
   }
   try {
-    scope.postMessage({ id, ok: true, result: analyze(plan) });
+    // Outbound paths are always computed; the viewer shows them only when turned on (app/outbound.ts).
+    scope.postMessage({ id, ok: true, result: analyze(plan, { egress: true }) });
   } catch (err) {
     const message = err instanceof PlanError ? `${err.message} Run terraform show -json tfplan and open that file.` : `The engine stopped with an error: ${String(err)}`;
     scope.postMessage({ id, ok: false, error: message });

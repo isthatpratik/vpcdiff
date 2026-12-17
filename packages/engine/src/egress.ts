@@ -148,7 +148,7 @@ function natLeg(ep: Endpoint, nat: NatGateway, dests: IntervalSet, p: Protocol, 
   if (isEmpty(split.igw)) return isEmpty(undecided) && !split.why.length ? deny(`${nat.address}: ${split.denied.join("; ") || `${table.resource} has no route to an internet gateway`}`) : unknown(doubt.join("; "));
   const someOnly = subtract(intersect(resIn.some, reqOut.allowed), passed);
   const notes = [...(doubt.length ? [`${cidrList(undecided)}: ${doubt.join("; ")}`] : []), ...(!isEmpty(someOnly) ? [`responses from ${cidrList(someOnly)} pass ${acl.resource} only on some ephemeral ports`] : [])];
-  return { allowed: split.igw, decision: equals(split.igw, dests) ? "allow" : "partial", rule: [`${nat.address} (public, ${nat.subnet.value})`, ...texts].filter(Boolean).join("; "), ...(notes.length ? { undecided: notes.join("; ") } : {}) };
+  return { allowed: split.igw, decision: equals(split.igw, dests) ? "allow" : "partial", rule: [...new Set([`${nat.address} (public, ${nat.subnet.value})`, ...texts].filter(Boolean))].join("; "), ...(notes.length ? { undecided: notes.join("; ") } : {}) };
 }
 
 /** One placement of an endpoint: can it open `p`/`ports` to public addresses? */

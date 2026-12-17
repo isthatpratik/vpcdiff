@@ -28,6 +28,8 @@ Options:
       --source-dir <dir>                  Where Terraform ran, to point SARIF
                                           results at resource blocks (default: .)
   -a, --all                               Also show unchanged paths
+      --egress                            Also check paths from instances and ECS
+                                          services to the internet (outbound)
       --fail-on <added|changed|unknown|never>
                                           Fail when the plan has paths of this
                                           kind or worse (default: added). added is
@@ -64,6 +66,7 @@ export function run(argv: string[], io: Io): number {
       options: {
         format: { type: "string", short: "f", default: "text" },
         all: { type: "boolean", short: "a", default: false },
+        egress: { type: "boolean", default: false },
         "fail-on": { type: "string", default: "added" },
         "source-dir": { type: "string", default: "." },
         waivers: { type: "string" },
@@ -103,7 +106,7 @@ export function run(argv: string[], io: Io): number {
   let planJson: unknown;
   try {
     planJson = JSON.parse(text);
-    result = analyze(planJson);
+    result = analyze(planJson, { egress: values.egress });
   } catch (e) {
     const why = e instanceof SyntaxError ? "the file is not valid JSON" : e instanceof PlanError ? e.message : String(e);
     io.err(`vpcdiff: ${source}: ${why}\n`);

@@ -60,12 +60,27 @@ export const AZURE_COLUMNS: Column[] = [
   { key: "route", label: "Return route" },
 ];
 
-/** True for a path from the internet; false for a path inside the VPC. */
+/** Columns of a path to the internet (docs/semantics/egress.md): the request, the internet, then the response. */
+export const EGRESS_COLUMNS: Column[] = [
+  { key: "source", label: "Source" },
+  { key: "source-security-group", label: "Source SG out" },
+  { key: "source-nacl-outbound", label: "NACL out" },
+  { key: "source-route", label: "Route" },
+  { key: "public-ip", label: "Public IP" },
+  { key: "nat-gateway", label: "NAT gateway" },
+  { key: "target", label: "Internet" },
+  { key: "source-nacl-inbound", label: "NACL in (reply)" },
+];
+
+/** True for a path from an endpoint to the internet (ADR 0013). */
+export const isOutbound = (path: Partial<Pick<Path, "direction">>): boolean => path.direction === "outbound";
+
+/** True for a path from the internet; false for a path inside the VPC or to the internet. */
 export const isInternet = (path: Pick<Path, "from">): boolean => path.from === "internet";
 
 /** The columns for a path's kind. */
-export const columnsOf = (path: Pick<Path, "from" | "provider"> & Partial<Pick<Path, "toType">>): Column[] =>
-  path.provider === "gcp" ? (path.toType === "google_sql_database_instance" ? GCP_SQL_COLUMNS : GCP_COLUMNS) : path.provider === "azure" ? AZURE_COLUMNS : isInternet(path) ? COLUMNS : INTERNAL_COLUMNS;
+export const columnsOf = (path: Pick<Path, "from" | "provider"> & Partial<Pick<Path, "toType" | "direction">>): Column[] =>
+  isOutbound(path) ? EGRESS_COLUMNS : path.provider === "gcp" ? (path.toType === "google_sql_database_instance" ? GCP_SQL_COLUMNS : GCP_COLUMNS) : path.provider === "azure" ? AZURE_COLUMNS : isInternet(path) ? COLUMNS : INTERNAL_COLUMNS;
 
 export type CellState = Decision | "not-reached" | "absent";
 
@@ -98,7 +113,13 @@ function laneOf(outcome: Outcome, path: Path): Lane {
     return { outcome, cells: COLUMNS.map((c) => ({ state: "absent", resource: c.key === "target" ? path.to : "", rule: "Not in the plan on this side: the plan creates or destroys this resource." })) };
   }
   const cells = COLUMNS.map((col): Cell => {
+    if (col.key === "source" && isOutbound(path)) return { state: "allow", resource: path.from, rule: "Opens the connection from its private address" };
     if (col.key === "source") return { state: "allow", resource: path.from, rule: sourcesText(outcome.sources, path.family, path.provider) };
+    if (col.key === "target" && isOutbound(path)) {
+      return outcome.verdict === "allowed"
+        ? { state: "allow", resource: "internet", rule: `Reaches ${sourcesText(outcome.sources)} on ${path.protocol}/${path.ports}` }
+        : { state: "not-reached", resource: "internet", rule: outcome.reason };
+    }
     if (col.key === "target") {
       return outcome.verdict === "allowed"
         ? { state: "allow", resource: path.to, rule: `Reachable on ${path.protocol}/${path.ports}` }
@@ -126,7 +147,7 @@ export function lanesOf(path: Path): Lanes {
   });
   const firstChanged = changed.indexOf(true);
   const reached = (lane: Lane) => lane.cells.reduce((last, c, i) => (c.state !== "not-reached" && c.state !== "absent" ? i : last), 0);
-  const sg = COLUMNS.findIndex((c) => c.key === "security-group" || c.key === "firewall" || c.key === "nsg");
+  const sg = COLUMNS.findIndex((c) => c.key === "security-group" || c.key === "firewall" || c.key === "nsg" || (isOutbound(path) && c.key === "source-security-group"));
   // A path with outage risk opens on the hop whose resource the plan replaces.
   const risky = path.outageRisk ? after.cells.findIndex((c) => (path.outageRisk ?? []).some((r) => c.resource.split(", ").includes(r) || c.rule.includes(r))) : -1;
   const focus = oneSideAbsent ? sg : firstChanged >= 0 ? firstChanged : risky >= 0 ? risky : Math.max(reached(before), reached(after));

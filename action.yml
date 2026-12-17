@@ -20,6 +20,10 @@ inputs:
     description: "Also list unchanged paths."
     required: false
     default: "false"
+  egress:
+    description: "Also check paths from instances and ECS services to the internet (outbound). They fail the check only with fail-on changed or stricter."
+    required: false
+    default: "false"
   waivers:
     description: "Path to a waivers file (JSON): paths the team accepts, each with reason, owner, and expiry date. Waived paths are marked and do not fail the step. Put the file under CODEOWNERS."
     required: false

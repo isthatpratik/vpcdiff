@@ -3,6 +3,15 @@
 All notable changes. Versions follow [Semantic Versioning](https://semver.org/). The result
 format stays `0.2`; new fields are additive (ADR 0011, ADR 0012).
 
+## Unreleased
+
+- Paths to the internet (egress), opt-in: `--egress` (CLI), `egress` (Action and MCP tool),
+  and an Outbound switch in the viewer. Outbound paths go through the egress rules, the
+  subnet's network ACL, the route, and an internet gateway or a public NAT gateway. SARIF
+  rule VPCD009. They fail only `--fail-on changed`. Spec: `docs/semantics/egress.md`,
+  ADR 0013. (#183, this change)
+- `stripKeys` runs in linear time on hostile addresses (CodeQL). (#183)
+
 ## 0.4.0 (2026-12-17)
 
 ### Engine
