@@ -16,6 +16,7 @@ import { analyzeInWorker } from "../engine.ts";
 import { EXAMPLES } from "../examples.ts";
 import { CHANGE_HELP, changeWords, HOP_HELP, hopHelp, pathMarkdown, planMarkdown, planVerdict, portLabel, SCOPE, serviceOf, severityOf, verdictOf, type Tone, sourcesText } from "@vpcdiff/engine/explain";
 import { announce, Announcer, CopyButton } from "./copy.tsx";
+import { waiverEntry, WAIVER_DAYS } from "./waiver.ts";
 import { clearPlace, keptFile, placeExample, placeFile, placePath, readPlace } from "./place.ts";
 import { isInternet, lanesOf, rowsDiffer, type Cell, type CellState, type Column, type ColumnKey } from "@vpcdiff/engine/lanes";
 import { Wordmark } from "../shared/brand.tsx";
@@ -880,7 +881,16 @@ function VerdictPanel({ path }: { path: Path }) {
             </p>
           )}
         </div>
-        <CopyButton variant="text" label="Copy for PR" what="this path for the pull request" text={() => pathMarkdown(path)} />
+        <div className="flex flex-wrap items-center gap-2">
+          {path.change !== "unchanged" && path.change !== "removed" && (
+            <Tooltip content={`An entry for a waivers file (--waivers): fill in the reason and owner. It expires in ${WAIVER_DAYS} days.`}>
+              <span>
+                <CopyButton variant="text" label="Copy waiver" what="a waiver entry for this path" text={() => waiverEntry(path, new Date().toISOString().slice(0, 10))} />
+              </span>
+            </Tooltip>
+          )}
+          <CopyButton variant="text" label="Copy for PR" what="this path for the pull request" text={() => pathMarkdown(path)} />
+        </div>
       </div>
       {v.cause && v.cause.rule && (
         <div className="grid gap-1.5 border-t border-litt-line pt-4">
