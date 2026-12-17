@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en" class="site" data-material="flat" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Security: how vpcdiff protects your plan and its own releases</title>
+    <meta name="description" content="vpcdiff keeps your Terraform plan on your machine, treats it as untrusted input, ships with no runtime dependencies, and publishes releases with provenance you can verify." />
+    <link rel="canonical" href="https://isthatpratik.github.io/vpcdiff/security/" />
+    <meta name="robots" content="index, follow" />
+    <meta name="theme-color" content="#090909" />
+    <meta name="color-scheme" content="dark light" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="vpcdiff" />
+    <meta property="og:url" content="https://isthatpratik.github.io/vpcdiff/security/" />
+    <meta property="og:title" content="vpcdiff security: a reviewer you can check" />
+    <meta property="og:description" content="Your plan stays with you. The release proves where it came from." />
+    <meta property="og:image" content="https://isthatpratik.github.io/vpcdiff/og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preload" href="../src/fonts/google-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+    <style>.seo-fallback{display:none}</style>
+    <noscript><style>.seo-fallback{display:block;max-width:720px;margin:40px auto;padding:0 24px;font-family:system-ui,sans-serif;line-height:1.5}</style></noscript>
+  </head>
+  <body>
+    <div id="root">
+      <main class="seo-fallback">
+        <h1>vpcdiff security</h1>
+        <p>vpcdiff runs offline and never sends plan data anywhere. The viewer's Content Security Policy is connect-src 'none'. The npm package and the GitHub Action have no runtime dependencies, every workflow action is pinned to a commit SHA, and releases are published from main with provenance.</p>
+        <p>Verify the npm package with <code>npm audit signatures</code> and the Action bundle with <code>gh attestation verify packages/action/dist/index.js -R isthatpratik/vpcdiff</code>.</p>
+        <p><a href="https://github.com/isthatpratik/vpcdiff/blob/main/SECURITY.md">SECURITY.md</a> · <a href="../">vpcdiff home</a></p>
+      </main>
+    </div>
+    <script type="module" src="../src/site/security-main.tsx"></script>
+  </body>
+</html>

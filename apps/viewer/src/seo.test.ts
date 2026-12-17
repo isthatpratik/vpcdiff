@@ -58,9 +58,9 @@ describe("the generated HTML and JSON-LD", () => {
     expect(html).not.toContain("<dt>");
   });
 
-  it("the sitemap lists both pages, with a date when there is one", () => {
+  it("the sitemap lists the three pages, with a date when there is one", () => {
     expect(sitemap("2026-11-12")).toContain("<lastmod>2026-11-12</lastmod>");
     expect(sitemap(undefined)).not.toContain("lastmod");
-    expect(sitemap(undefined).match(/<loc>/g)).toHaveLength(2);
+    expect(sitemap(undefined).match(/<loc>/g)).toHaveLength(3);
   });
 });

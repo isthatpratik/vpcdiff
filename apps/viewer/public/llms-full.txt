@@ -99,8 +99,11 @@ npx vpcdiff            # guided mode, in a terminal
 
 - With no arguments in a terminal, the CLI lists plan JSON files and binary plans (`tfplan`, `*.tfplan`) in the folder, converts a binary plan with `terraform show -json`, or runs `terraform plan` after you confirm (it uses your cloud credentials; nothing is applied). Then it shows the report and offers next steps: every path, one path in full, or a Markdown summary for the pull request.
 - In a terminal, text output is a readable report in color, with the plan verdict first. In pipes and CI it is stable plain text. `NO_COLOR=1` turns color off.
-- Options: `--format text|json|markdown`, `--all`, `--fail-on added|changed|unknown|never` (default `added`; `added` also fails when a path from the internet gets wider, for example a rule that goes from one host to `0.0.0.0/0`, or when an open path can no longer be decided).
-- Exit codes: 0 no failing paths, 1 failing paths, 2 usage or input error.
+- Options: `--format text|json|markdown|sarif`, `--source-dir <dir>` (SARIF locations), `--waivers <file>`, `--all`, `--fail-on added|changed|unknown|never` (default `added`; `added` also fails when a path from the internet gets wider, for example a rule that goes from one host to `0.0.0.0/0`, or when an open path can no longer be decided).
+- Exit codes: 0 no failing paths, 1 failing paths, 2 usage or input error, 3 the only failing paths are ones the engine cannot decide.
+- SARIF (`--format sarif`, Action input `sarif`) puts findings in GitHub code scanning, located at the resource block of the deciding rule. Rules VPCD001 (opened from the internet) to VPCD006 (outage risk).
+- Waivers: a JSON file of accepted paths, each with `path` (a path id, `*` wildcard), `reason`, `owner`, and `expires` (YYYY-MM-DD). Waived paths stay in the report, marked, and do not fail the check until they expire.
+- `vpcdiff mcp` is a read only MCP server on stdio with one tool, `vpcdiff_analyze_plan` (`plan_path` or `plan_json`, `fail_on`, `all`), for coding agents: `claude mcp add vpcdiff -- npx -y vpcdiff mcp`.
 - Terraform runs through `execFile` with an argument array, never a shell.
 
 ## Web viewer
@@ -175,6 +178,9 @@ security review, and an updated support matrix.
 - **Does it check traffic between my own services?** Yes, on AWS. When a security group allows traffic from another group, such as a load balancer to its service or an app to its database, vpcdiff checks that path too: both groups, the routes, and the network ACLs both ways, also across a VPC peering connection or a transit gateway. A plan that cuts such a path gets a review. Google Cloud and Azure paths start at the internet.
 - **Does it work with OpenTofu?** Yes. OpenTofu writes the same plan JSON as Terraform (tofu show -json). CI plans every test fixture with OpenTofu and checks that the result is byte for byte the same.
 - **Can it block a pull request?** Yes. The GitHub Action fails the check when the plan adds a path from the internet, makes one wider (such as a rule that goes from one host to 0.0.0.0/0), or leaves an open path that can no longer be decided (you choose the level with fail-on; changed also counts other changes, and paths inside the VPC that open or close), writes the report to the job summary, and keeps one comment on the pull request up to date.
+- **Can the findings show up in GitHub code scanning?** Yes. The CLI (--format sarif) and the GitHub Action (sarif input) write SARIF. Upload it with github/codeql-action/upload-sarif and each finding appears on the resource block whose rule decides it, with a severity.
+- **Can a coding agent use vpcdiff?** Yes. vpcdiff mcp is a read only MCP server with one tool that checks a plan file and returns the report and an exit code: 1 when the plan opens or widens a path, 3 when a person must review undecided paths. It reads only JSON files in its working directory and makes no network requests.
+- **How do I accept a path I mean to open?** Add it to a waivers file with a reason, an owner, and an expiry date, and pass the file with --waivers or the Action's waivers input. The path stays in the report, marked as waived, and stops failing the check until the date passes. Keep the file under CODEOWNERS.
 - **What does it cost?** Nothing. vpcdiff is free and open source under the Apache 2.0 license.
 
 ## Links
