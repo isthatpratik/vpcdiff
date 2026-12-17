@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { analyze, ENGINE_VERSION, MAX_PLAN_CHARS, PlanError, toJson } from "@vpcdiff/engine";
 import { withoutControls } from "@vpcdiff/engine/explain";
 import { renderPretty, type Colors } from "./pretty.ts";
-import { renderMarkdown, renderText, shouldFail, type FailOn } from "./render.ts";
+import { exitCode, renderMarkdown, renderText, type FailOn } from "./render.ts";
 
 const USAGE = `Usage: vpcdiff [options] <plan.json | ->
        vpcdiff            (in a terminal: find a plan here and walk through it)
@@ -18,7 +18,7 @@ Options:
   -f, --format <text|json|markdown>       Output format (default: text)
   -a, --all                               Also show unchanged paths
       --fail-on <added|changed|unknown|never>
-                                          Exit 1 when the plan has paths of this
+                                          Fail when the plan has paths of this
                                           kind or worse (default: added). added is
                                           a new exposure to the internet; changed
                                           also counts paths inside the VPC that
@@ -29,7 +29,8 @@ Options:
 In a terminal, text output is the readable report in color. In pipes and CI it
 is stable plain text. Set NO_COLOR=1 to turn color off.
 
-Exit codes: 0 no failing paths, 1 failing paths, 2 usage or input error.
+Exit codes: 0 no failing paths, 1 failing paths, 2 usage or input error,
+3 the only failing paths are ones the engine cannot decide (review by hand).
 `;
 
 const FORMATS = ["text", "json", "markdown"] as const;
@@ -98,7 +99,7 @@ export function run(argv: string[], io: Io): number {
   // Text and Markdown show plan strings; JSON escapes control characters by itself.
   const shown = withoutControls(result);
   io.out(format === "json" ? toJson(result) : format === "markdown" ? renderMarkdown(shown, opts) : io.pretty ? renderPretty(io.pretty, shown, { ...opts, name }) : renderText(shown, opts));
-  return shouldFail(result, failOn) ? 1 : 0;
+  return exitCode(result, failOn);
 }
 
 function usage(io: { err: (s: string) => void }, message: string): number {

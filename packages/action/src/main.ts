@@ -1,6 +1,6 @@
 import { analyze, MAX_PLAN_CHARS, PlanError, type Result } from "@vpcdiff/engine";
 import { withoutControls } from "@vpcdiff/engine/explain";
-import { renderMarkdown, shouldFail, type FailOn } from "vpcdiff/render";
+import { exitCode, renderMarkdown, type FailOn } from "vpcdiff/render";
 
 /** Hidden marker that identifies the comment this action owns. */
 export const MARKER = "<!-- vpcdiff-action -->";
@@ -21,6 +21,11 @@ const input = (env: Env, name: string, fallback = "") => (env.vars[`INPUT_${name
 
 /** Escapes text for a workflow command message. */
 const escape = (s: string) => s.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+
+function setOutput(env: Env, name: string, value: string): void {
+  const file = env.vars.GITHUB_OUTPUT;
+  if (file) env.appendFile(file, `${name}=${value}\n`);
+}
 
 function setOutputs(env: Env, result: Result): void {
   const file = env.vars.GITHUB_OUTPUT;
@@ -117,8 +122,14 @@ export async function run(env: Env): Promise<number> {
   }
   const s = result.summary;
   env.log(`vpcdiff: ${s.added} added, ${s.removed} removed, ${s.changed} changed, ${s.unknown} unknown, ${s.unchanged} unchanged`);
-  if (shouldFail(result, failOn)) {
+  const code = exitCode(result, failOn);
+  setOutput(env, "result", code === 1 ? "fail" : code === 3 ? "undecided" : "pass");
+  if (code === 1) {
     env.log(`::error::${escape(`vpcdiff: the plan has reachability changes at or above fail-on=${failOn}. See the job summary.`)}`);
+    return 1;
+  }
+  if (code === 3) {
+    env.log(`::error::${escape(`vpcdiff: the plan has paths at or above fail-on=${failOn} that vpcdiff cannot decide. Review them by hand; see the job summary.`)}`);
     return 1;
   }
   return 0;

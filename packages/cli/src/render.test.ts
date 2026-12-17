@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { analyze } from "@vpcdiff/engine";
 import { describe, expect, it } from "vitest";
 import { network, plan, sgRule } from "../../engine/src/testkit.ts";
-import { renderMarkdown, shouldFail } from "./render.ts";
+import { exitCode, failingPaths, renderMarkdown, shouldFail } from "./render.ts";
 
 // One port-22 rule that changes its source: both sides allow the path, so the path is "changed".
 const widen = (from: string, to: string) =>
@@ -79,5 +79,33 @@ describe("paths inside the VPC", () => {
 
   it("names the source in the Markdown table", () => {
     expect(renderMarkdown(load("sg-ref-cut"), { all: false })).toContain("| 🟢 removed | `aws_instance.app` → `aws_instance.db` | tcp/5432 |");
+  });
+});
+
+describe("exit codes for decided and undecided failures", () => {
+  const unknownRule = { ...sgRule(22, 22, []), cidr_blocks: [null] };
+  const unknownSource = { ingress: [{ cidr_blocks: [true] }] };
+
+  it("is 1 when a decided path fails the gate", () => {
+    expect(exitCode(widen("203.0.113.5/32", "0.0.0.0/0"), "added")).toBe(1);
+  });
+
+  it("is 3 when only paths the engine cannot decide fail the gate", () => {
+    const opened = analyze(plan(network({ sg: { type: "aws_security_group", name: "app", before: { id: "sg-1", ingress: [sgRule(22, 22, ["203.0.113.5/32"])] }, after: { id: "sg-1", ingress: [unknownRule] }, unknown: unknownSource } })));
+    expect(exitCode(opened, "added")).toBe(3);
+    const fresh = analyze(plan(network({ sg: { type: "aws_security_group", name: "app", after: { id: "sg-1", ingress: [unknownRule] }, unknown: unknownSource } })));
+    expect(exitCode(fresh, "added")).toBe(0);
+    expect(exitCode(fresh, "unknown")).toBe(3);
+  });
+
+  it("is 0 when nothing fails, and never with --fail-on never", () => {
+    expect(exitCode(widen("0.0.0.0/0", "203.0.113.5/32"), "added")).toBe(0);
+    expect(exitCode(widen("203.0.113.5/32", "0.0.0.0/0"), "never")).toBe(0);
+  });
+
+  it("lists the failing paths that shouldFail counts", () => {
+    const r = widen("203.0.113.5/32", "0.0.0.0/0");
+    expect(failingPaths(r, "added").map((p) => p.id)).toEqual(r.paths.map((p) => p.id));
+    expect(failingPaths(r, "never")).toEqual([]);
   });
 });
