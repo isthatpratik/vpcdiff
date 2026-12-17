@@ -8,9 +8,11 @@ import { AzureModel, type AzVm } from "./azure/model.js";
 import { formatPorts, union, type IntervalSet, type Range } from "./intervals.js";
 import { ModelBuilder, type Endpoint } from "./model.js";
 import { cmp, parsePlan, PlanError, type Ambiguity, type Snapshot } from "./plan.js";
+import { withTransport } from "./transport.js";
 import { RESULT_FORMAT, type Change, type Note, type Outcome, type Path, type Protocol, type Result } from "./types.js";
 
 export { PlanError } from "./plan.js";
+export { transportWeakened } from "./transport.js";
 
 /**
  * Limits that keep a crafted plan from using all memory or time. A plan hits them only when
@@ -219,10 +221,18 @@ const MAX_VARIANTS = 8;
 
 /**
  * Everything a decision says about a path except the explanation: ports, protocol, sources,
- * verdicts, and outage risk. Hops and reasons name the instance that was tried, so they differ.
+ * verdicts, outage risk, and transport key exchange. Hops and reasons name the instance that was tried, so they differ.
  */
 const signature = (r: Result): string =>
-  JSON.stringify(r.paths.map(({ before, after, ...path }) => ({ ...path, before: { verdict: before.verdict, sources: before.sources }, after: { verdict: after.verdict, sources: after.sources } })));
+  JSON.stringify(
+    r.paths.map(({ before, after, transport, ...path }) => ({
+      ...path,
+      before: { verdict: before.verdict, sources: before.sources },
+      after: { verdict: after.verdict, sources: after.sources },
+      // Transport reasons name the listener that was tried; compare only what it decides.
+      transport: [transport?.before, transport?.after].map((t) => (t ? [t.keyExchange, t.protocol, t.policy] : null)),
+    })),
+  );
 
 /**
  * Analyzes the plan. An attribute that the configuration ties to one of several instances,
@@ -409,7 +419,7 @@ function run(plan: unknown, budget: Budget, pins: ReadonlyMap<string, string>): 
   const merged = new Map<string, string[]>();
   for (const n of notes) merged.set(n.resource, [...new Set([...(merged.get(n.resource) ?? []), n.message])]);
   const unique = [...merged.entries()].map(([resource, messages]) => ({ resource, message: messages.toSorted(cmp).join("; ") })).toSorted((x, y) => cmp(x.resource, y.resource));
-  return { result: { format: RESULT_FORMAT, summary, paths, notes: unique }, ambiguous: new Map([...before.ambiguous, ...after.ambiguous]) };
+  return { result: { format: RESULT_FORMAT, summary, paths: withTransport(paths, before, after), notes: unique }, ambiguous: new Map([...before.ambiguous, ...after.ambiguous]) };
 }
 
 /** Ports any placement of `t` opens to a group of any placement of `a`. */

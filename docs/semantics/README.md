@@ -14,6 +14,7 @@ returns `unknown` with a reason.
 - [ipv6.md](ipv6.md): IPv6 paths from the internet, egress-only internet gateways
 - [internal-paths.md](internal-paths.md): paths between endpoints inside a VPC, from security group references
 - [transit-gateway.md](transit-gateway.md): paths between VPCs through a transit gateway
+- [transport.md](transport.md): TLS and post-quantum key exchange on load balancer listeners
 - [gcp.md](gcp.md): Google Cloud, internet to Compute Engine VMs through VPC firewall rules
 - [azure.md](azure.md): Azure, internet to virtual machines through network security groups
 - [terraform-plan-json.md](terraform-plan-json.md): `actions`, `before`, `after`, `after_unknown`, replacements

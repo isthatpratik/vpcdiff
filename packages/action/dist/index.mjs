@@ -1187,6 +1187,7 @@ function resolveRef(snap, r, attr, targetType) {
   if (!refs.length) return { kind: "unknown", reason: `${r.address}: ${attr} is not set` };
   return { kind: "unknown", reason: `${r.address}: ${attr} refers to ${refs.length} resources` };
 }
+var isNull = (r, attr) => isUnknown(r, [attr]) ? !r.configured.has(attr) : r.values[attr] === null || r.values[attr] === void 0 || r.values[attr] === "";
 
 // ../engine/src/model.ts
 var IPV6_ALL = [[0n, IPV6_MAX]];
@@ -1231,7 +1232,6 @@ var typeOf = (address) => address.replace(/\[[^\]]*\]/g, "").split(".").at(-2) ?
 var str = (v) => typeof v === "string" && v !== "" ? v : void 0;
 var num = (v) => typeof v === "number" ? v : typeof v === "string" && /^-?\d+$/.test(v) ? Number(v) : void 0;
 var arr = (v) => Array.isArray(v) ? v : [];
-var isNull = (r, attr) => isUnknown(r, [attr]) ? !r.configured.has(attr) : r.values[attr] === null || r.values[attr] === void 0 || r.values[attr] === "";
 function normalizeProtocol(p) {
   const s = String(p).toLowerCase();
   if (s === "-1" || s === "all") return "all";
@@ -3308,6 +3308,65 @@ function azureCuts(vm) {
   return cuts;
 }
 
+// ../engine/src/transport.ts
+var ALB_DOC = "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/describe-ssl-policies.html";
+var NLB_DOC = "https://docs.aws.amazon.com/elasticloadbalancing/latest/network/describe-ssl-policies.html";
+var API_DEFAULT_POLICY = "ELBSecurityPolicy-2016-08";
+var LISTENER_TYPE = "aws_lb_listener";
+var LB_TYPE = "aws_lb";
+function listenersOf(s, lb) {
+  const out = [];
+  for (const r of s.resources.values()) {
+    if (r.type !== LISTENER_TYPE) continue;
+    if (isNull(r, "load_balancer_arn")) continue;
+    const ref = resolveRef(s, r, "load_balancer_arn", LB_TYPE);
+    if (ref.kind === "external") continue;
+    if (ref.kind === "unknown") return { unknown: `${r.address}: the load balancer of this listener is unknown until apply` };
+    if (ref.address === lb.address) out.push(r);
+  }
+  return { listeners: out.toSorted((a, b) => cmp(a.address, b.address)) };
+}
+var protocolsOf = (proto) => proto === "UDP" ? ["udp"] : proto === "TCP_UDP" ? ["tcp", "udp"] : ["tcp"];
+var unknownTransport = (reason, doc) => ({ listener: "", protocol: "", policy: "", keyExchange: "unknown", reason, doc });
+function transportOn(s, target, protocol, ports) {
+  const lb = s.resources.get(target);
+  if (!lb || lb.type !== LB_TYPE) return void 0;
+  const doc = lb.values.load_balancer_type === "network" ? NLB_DOC : ALB_DOC;
+  const linked = listenersOf(s, lb);
+  if ("unknown" in linked) return unknownTransport(linked.unknown, doc);
+  if (!linked.listeners.length) return void 0;
+  if (!/^\d+$/.test(ports)) return unknownTransport(`the path covers ports ${ports}, not one listener port`, doc);
+  const port = Number(ports);
+  for (const l of linked.listeners) {
+    if (isUnknown(l, ["port"]) || isUnknown(l, ["protocol"])) return unknownTransport(`${l.address}: port or protocol is unknown until apply`, doc);
+  }
+  for (const l of linked.listeners) {
+    if (Number(l.values.port) !== port) continue;
+    const proto = String(l.values.protocol ?? "").toUpperCase();
+    if (!protocolsOf(proto).includes(protocol)) continue;
+    const base = { listener: l.address, protocol: proto, doc };
+    if (proto === "HTTP") return { ...base, policy: "", keyExchange: "none", reason: `${l.address} is an HTTP listener: traffic is not encrypted at the load balancer` };
+    if (proto !== "HTTPS" && proto !== "TLS") return { ...base, policy: "", keyExchange: "not-terminated", reason: `${l.address} is a ${proto} listener: the load balancer does not terminate TLS; any TLS is between the client and the targets` };
+    const policy = l.values.ssl_policy;
+    if (isUnknown(l, ["ssl_policy"]) || typeof policy !== "string" || policy === "") {
+      if (l.configured.has("ssl_policy")) return { ...base, policy: "", keyExchange: "unknown", reason: `${l.address} ssl_policy is known only after apply` };
+      return { ...base, policy: API_DEFAULT_POLICY, keyExchange: "classical", reason: `${l.address} sets no ssl_policy, so AWS uses ${API_DEFAULT_POLICY}: classical key exchange only` };
+    }
+    if (policy.includes("-PQ-")) return { ...base, policy, keyExchange: "hybrid-pq", reason: `${l.address} uses ${policy}: hybrid post-quantum key exchange (ML-KEM with a classical key exchange)` };
+    return { ...base, policy, keyExchange: "classical", reason: `${l.address} uses ${policy}: classical key exchange only` };
+  }
+  return void 0;
+}
+function withTransport(paths, before, after) {
+  return paths.map((p) => {
+    if (p.from !== "internet") return p;
+    const b = transportOn(before, p.to, p.protocol, p.ports);
+    const a = transportOn(after, p.to, p.protocol, p.ports);
+    if (!b && !a) return p;
+    return { ...p, transport: { ...b ? { before: b } : {}, ...a ? { after: a } : {} } };
+  });
+}
+
 // ../engine/src/types.ts
 var RESULT_FORMAT = "0.2";
 
@@ -3454,7 +3513,15 @@ function analyze(plan, limits = {}) {
   }
 }
 var MAX_VARIANTS = 8;
-var signature = (r) => JSON.stringify(r.paths.map(({ before, after, ...path }) => ({ ...path, before: { verdict: before.verdict, sources: before.sources }, after: { verdict: after.verdict, sources: after.sources } })));
+var signature = (r) => JSON.stringify(
+  r.paths.map(({ before, after, transport, ...path }) => ({
+    ...path,
+    before: { verdict: before.verdict, sources: before.sources },
+    after: { verdict: after.verdict, sources: after.sources },
+    // Transport reasons name the listener that was tried; compare only what it decides.
+    transport: [transport?.before, transport?.after].map((t) => t ? [t.keyExchange, t.protocol, t.policy] : null)
+  }))
+);
 function analyzePlan(plan, budget) {
   const base = run(plan, budget, /* @__PURE__ */ new Map());
   if (!base.ambiguous.size || base.result.summary.unknown === 0) return base.result;
@@ -3616,7 +3683,7 @@ function run(plan, budget, pins) {
   const merged = /* @__PURE__ */ new Map();
   for (const n of notes) merged.set(n.resource, [.../* @__PURE__ */ new Set([...merged.get(n.resource) ?? [], n.message])]);
   const unique = [...merged.entries()].map(([resource, messages]) => ({ resource, message: messages.toSorted(cmp).join("; ") })).toSorted((x, y) => cmp(x.resource, y.resource));
-  return { result: { format: RESULT_FORMAT, summary, paths, notes: unique }, ambiguous: new Map([...before.ambiguous, ...after.ambiguous]) };
+  return { result: { format: RESULT_FORMAT, summary, paths: withTransport(paths, before, after), notes: unique }, ambiguous: new Map([...before.ambiguous, ...after.ambiguous]) };
 }
 function pairPorts(a, t, p) {
   let out = [];

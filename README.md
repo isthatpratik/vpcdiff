@@ -247,6 +247,7 @@ reported as `unknown` with a reason, never as allowed or blocked by guess.
 | Paths inside the VPC: endpoint to endpoint through a security group reference (`security_groups`, `source_security_group_id`, `referenced_security_group_id`, `self`) | supported in one VPC, across an active VPC peering connection (`aws_vpc_peering_connection`, `_accepter`), and through a transit gateway in the plan (IPv4); middlebox routes are unknown |
 | `aws_db_instance` (endpoint; `publicly_accessible`, `aws_db_subnet_group`) | supported |
 | `aws_lb` (endpoint; internet-facing ALB and NLB, `aws_lb_listener` for NLBs without groups) | supported |
+| Transport security on `aws_lb` paths: `aws_lb_listener` protocol and `ssl_policy` (hybrid post-quantum key exchange for policies with `PQ` in the name; classical otherwise, also for no policy, which gets `ELBSecurityPolicy-2016-08`) | reported per path, never changes a verdict ([details](docs/semantics/transport.md)) |
 | `aws_rds_cluster_instance` (Aurora endpoint; groups and subnet group from `aws_rds_cluster`) | supported |
 | `aws_ecs_service` (endpoint with awsvpc `network_configuration`; public IP on Fargate only) | supported |
 | `aws_elb` (Classic Load Balancer endpoint in a VPC) | supported |

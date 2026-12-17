@@ -75,6 +75,26 @@ export interface Path {
    * apply. Absent when there are none.
    */
   outageRisk?: string[];
+  /**
+   * For an internet path to a load balancer: the listener on the path's port on each side.
+   * Never changes the verdict. Absent when neither side has a listener on the port.
+   */
+  transport?: { before?: Transport; after?: Transport };
+}
+
+/** How a load balancer listener protects the connection (docs/semantics/transport.md, ADR 0012). */
+export interface Transport {
+  /** Terraform address of the listener. */
+  listener: string;
+  /** Listener protocol, upper case: HTTPS, TLS, HTTP, TCP, UDP, TCP_UDP. */
+  protocol: string;
+  /** The security policy, or "" when the listener has none. */
+  policy: string;
+  keyExchange: "hybrid-pq" | "classical" | "none" | "not-terminated" | "unknown";
+  /** One sentence that says why. */
+  reason: string;
+  /** AWS documentation for the rule. */
+  doc: string;
 }
 
 export interface Note {
