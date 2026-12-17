@@ -1,0 +1,44 @@
+# Changelog
+
+All notable changes. Versions follow [Semantic Versioning](https://semver.org/). The result
+format stays `0.2`; new fields are additive (ADR 0011, ADR 0012).
+
+## 0.4.0 (2026-12-17)
+
+### Engine
+
+- Transport security on load balancer paths: each path from the internet to an `aws_lb`
+  reports the listener's TLS. A security policy with `PQ` in its name gives hybrid
+  post-quantum key exchange; others, and a listener with no `ssl_policy`, give classical key
+  exchange only. It never changes a verdict. Spec: `docs/semantics/transport.md`. (#177)
+- Module outputs and inputs are followed when linking resources. (#141)
+- An attribute that points at one of several unordered module instances is decided when
+  every instance gives the same result. (#142)
+
+### CLI and GitHub Action
+
+- Exit code 3 when the only failing paths are ones the engine cannot decide. The Action has
+  a new output, `result`: `pass`, `fail`, or `undecided`. (#161)
+- SARIF output (`--format sarif`, Action input `sarif`) for GitHub code scanning, located
+  at the resource block whose rule decides the path. Rules VPCD001 to VPCD008. (#164, #179)
+- Waivers (`--waivers`, Action input `waivers`): accepted paths with a reason, an owner,
+  and an expiry date. They stay in the report and do not fail the check until they expire.
+  (#169)
+- `vpcdiff mcp`: a read-only MCP server on stdio for coding agents, with one tool,
+  `vpcdiff_analyze_plan`. (#171)
+- Reports show the TLS of load balancer paths, and list a path whose listener loses
+  post-quantum key exchange as "TLS weakened". (#179)
+
+### Viewer and site
+
+- A "Copy waiver" button on a path, and a Transport panel. (#175, #179)
+- An integrations section on the landing page, and a security page. (#173)
+
+### Supply chain
+
+- zizmor, OpenSSF Scorecard, and CodeQL run on the repository. Release jobs use no
+  dependency cache. pnpm installs only versions older than 7 days, and Dependabot waits
+  7 days. (#159)
+- Each release attests the Action bundle (`packages/action/dist/index.mjs`) with build
+  provenance. The npm package is published from a release only, with provenance. See
+  `SECURITY.md`, "Verify a release".
