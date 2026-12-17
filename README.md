@@ -54,6 +54,18 @@ plan anywhere.
 
 ## GitHub Action
 
+Fastest setup, in the repository root:
+
+```sh
+npx vpcdiff init --dir infra   # the folder with your Terraform; add --egress for outbound paths
+```
+
+It writes `.github/workflows/vpcdiff.yml`: on each pull request that changes Terraform
+files, plan, run vpcdiff, comment, and send findings to code scanning. Every action in it
+is pinned to a commit SHA, the job has least-privilege permissions, and it stores no
+credentials: add your cloud's OIDC login where the comment says. Or write the steps
+yourself:
+
 ```yaml
 - run: terraform show -json tfplan > plan.json
 - uses: isthatpratik/vpcdiff@v0.4.0

@@ -19,6 +19,11 @@ each other inside a VPC, or no longer reachable, with the deciding rule at each 
 Make the input with:
   terraform plan -out=tfplan && terraform show -json tfplan > plan.json
 
+Commands:
+  vpcdiff init                            Write a GitHub workflow that runs vpcdiff
+                                          on pull requests (vpcdiff init --help)
+  vpcdiff mcp                             Run a read-only MCP server for coding agents
+
 Options:
   -f, --format <text|json|markdown|sarif> Output format (default: text). sarif is
                                           for GitHub code scanning

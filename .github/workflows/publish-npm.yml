@@ -45,6 +45,9 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm build
+        env:
+          # `vpcdiff init` pins the workflow it writes to this commit (the release tag's).
+          VPCDIFF_COMMIT: ${{ github.sha }}
       - run: pnpm test
       - name: Check the tag matches the package version
         env:

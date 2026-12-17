@@ -10,6 +10,9 @@ format stays `0.2`; new fields are additive (ADR 0011, ADR 0012).
   subnet's network ACL, the route, and an internet gateway or a public NAT gateway. SARIF
   rule VPCD009. They fail only `--fail-on changed`. Spec: `docs/semantics/egress.md`,
   ADR 0013. (#183, this change)
+- `vpcdiff init` writes a GitHub workflow for pull requests: pinned actions (vpcdiff to the
+  release commit), least-privilege permissions, SARIF upload, no stored credentials.
+- Fixture `egress-nat-opened`: a real plan for paths to the internet, with a written proof.
 - `stripKeys` runs in linear time on hostile addresses (CodeQL). (#183)
 
 ## 0.4.0 (2026-12-17)
