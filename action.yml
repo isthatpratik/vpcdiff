@@ -35,6 +35,8 @@ outputs:
     description: "Number of paths the engine cannot decide."
   unchanged:
     description: "Number of paths that do not change."
+  result:
+    description: "pass, fail (a decided path fails fail-on), or undecided (only paths vpcdiff cannot decide fail it). The step fails for both fail and undecided."
 runs:
   using: node24
   main: packages/action/dist/index.mjs

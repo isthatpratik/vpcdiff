@@ -42,7 +42,7 @@ describe("vpcdiff action", () => {
     const { e, written, logs } = env({ INPUT_PLAN: "/plan.json", INPUT_COMMENT: "false" }, { "/plan.json": plan("sg-5432-opened") });
     expect(await run(e)).toBe(1);
     expect(written["/summary"]).toContain("internet → `aws_instance.db` | tcp/5432");
-    expect(written["/output"]).toBe("added=1\nremoved=0\nchanged=0\nunchanged=0\nunknown=0\n");
+    expect(written["/output"]).toBe("added=1\nremoved=0\nchanged=0\nunchanged=0\nunknown=0\nresult=fail\n");
     expect(logs.at(-1)).toMatch(/^::error::vpcdiff: the plan has reachability changes/);
   });
 

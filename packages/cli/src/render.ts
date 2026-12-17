@@ -93,15 +93,14 @@ export function renderMarkdown(result: Result, opts: RenderOptions): string {
 
 export type FailOn = "added" | "changed" | "unknown" | "never";
 
-/** Exit code policy: 1 when the plan adds or widens exposure at or above the `failOn` level. */
-export function shouldFail(result: Result, failOn: FailOn): boolean {
+/** The paths that fail the gate at the `failOn` level, in the result's order. */
+export function failingPaths(result: Result, failOn: FailOn): Path[] {
   // "added" means a new exposure to the internet, or an exposure the plan widens: a rule
   // that goes from one host to 0.0.0.0/0 keeps the path "allowed" on both sides, but it
   // opens the port to more of the internet. A path inside the VPC that the plan opens or
   // cuts counts as "changed": it needs a review, but is often intended.
-  const count = (f: (p: Path) => boolean) => result.paths.filter(f).length;
   const internet = (p: Path) => p.from === "internet";
-  if (failOn === "never") return false;
+  if (failOn === "never") return [];
   // `reason` on an allowed path lists sources that some hop could not decide (they are not in
   // `sources`). A new or different one may be a widening that the sources do not show yet, so
   // it counts as one: the gate fails closed.
@@ -111,9 +110,24 @@ export function shouldFail(result: Result, failOn: FailOn): boolean {
   // proves it did not, so the default gate fails closed. A new resource whose path is unknown
   // does not count here (that is the `unknown` level), or one unknown value would fail every plan.
   const openThenUnknown = (p: Path) => internet(p) && p.change === "unknown" && p.before.verdict === "allowed" && p.after.verdict === "unknown";
-  const added = count((p) => (internet(p) && p.change === "added") || widened(p) || openThenUnknown(p));
-  if (failOn === "added") return added > 0;
-  const changed = count((p) => (p.change === "changed" && !widened(p)) || (!internet(p) && (p.change === "added" || p.change === "removed")));
-  if (failOn === "changed") return added + changed > 0;
-  return added + changed + result.summary.unknown > 0;
+  const added = (p: Path) => (internet(p) && p.change === "added") || widened(p) || openThenUnknown(p);
+  const changed = (p: Path) => (p.change === "changed" && !widened(p)) || (!internet(p) && (p.change === "added" || p.change === "removed"));
+  const fails = (p: Path) => added(p) || (failOn !== "added" && changed(p)) || (failOn === "unknown" && p.change === "unknown");
+  return result.paths.filter(fails);
+}
+
+/** True when the plan adds or widens exposure at or above the `failOn` level. */
+export function shouldFail(result: Result, failOn: FailOn): boolean {
+  return failingPaths(result, failOn).length > 0;
+}
+
+/**
+ * Exit code policy: 0 when nothing fails the gate; 1 when a path the engine decided fails it;
+ * 3 when every failing path is one the engine cannot decide, so CI can tell "this plan opens
+ * something" from "this plan needs a person to look" (ADR 0003: unknown is a result).
+ */
+export function exitCode(result: Result, failOn: FailOn): 0 | 1 | 3 {
+  const failing = failingPaths(result, failOn);
+  if (!failing.length) return 0;
+  return failing.every((p) => p.change === "unknown") ? 3 : 1;
 }

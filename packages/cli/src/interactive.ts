@@ -12,7 +12,7 @@ import { portLabel, withoutControls } from "@vpcdiff/engine/explain";
 import pc from "picocolors";
 import { findPlans, type Candidate } from "./discover.ts";
 import { prettyPath, renderPretty } from "./pretty.ts";
-import { renderMarkdown, shouldFail, visiblePaths, type FailOn } from "./render.ts";
+import { exitCode, renderMarkdown, visiblePaths, type FailOn } from "./render.ts";
 
 const MAX_PLAN = MAX_PLAN_CHARS * 2;
 
@@ -194,7 +194,11 @@ export async function interactive(failOn: FailOn = "added"): Promise<number> {
     }
   }
 
-  const fail = shouldFail(result, failOn);
-  p.outro(fail ? pc.red(`Exit 1: this plan has paths that fail --fail-on ${failOn}.`) : pc.green("Exit 0: nothing fails the check."));
-  return fail ? 1 : 0;
+  const code = exitCode(result, failOn);
+  p.outro(
+    code === 1 ? pc.red(`Exit 1: this plan has paths that fail --fail-on ${failOn}.`)
+    : code === 3 ? pc.yellow(`Exit 3: vpcdiff cannot decide some paths that --fail-on ${failOn} checks. Review them by hand.`)
+    : pc.green("Exit 0: nothing fails the check."),
+  );
+  return code;
 }

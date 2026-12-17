@@ -3772,17 +3772,20 @@ function renderMarkdown(result, opts) {
   return `${lines.join("\n")}
 `;
 }
-function shouldFail(result, failOn) {
-  const count = (f) => result.paths.filter(f).length;
+function failingPaths(result, failOn) {
   const internet = (p) => p.from === "internet";
-  if (failOn === "never") return false;
+  if (failOn === "never") return [];
   const widened = (p) => internet(p) && p.change === "changed" && p.before.verdict === "allowed" && p.after.verdict === "allowed" && (sourcesWiden(p.before.sources, p.after.sources, p.family) || p.after.reason !== "" && p.after.reason !== p.before.reason);
   const openThenUnknown = (p) => internet(p) && p.change === "unknown" && p.before.verdict === "allowed" && p.after.verdict === "unknown";
-  const added = count((p) => internet(p) && p.change === "added" || widened(p) || openThenUnknown(p));
-  if (failOn === "added") return added > 0;
-  const changed = count((p) => p.change === "changed" && !widened(p) || !internet(p) && (p.change === "added" || p.change === "removed"));
-  if (failOn === "changed") return added + changed > 0;
-  return added + changed + result.summary.unknown > 0;
+  const added = (p) => internet(p) && p.change === "added" || widened(p) || openThenUnknown(p);
+  const changed = (p) => p.change === "changed" && !widened(p) || !internet(p) && (p.change === "added" || p.change === "removed");
+  const fails = (p) => added(p) || failOn !== "added" && changed(p) || failOn === "unknown" && p.change === "unknown";
+  return result.paths.filter(fails);
+}
+function exitCode(result, failOn) {
+  const failing = failingPaths(result, failOn);
+  if (!failing.length) return 0;
+  return failing.every((p) => p.change === "unknown") ? 3 : 1;
 }
 
 // src/main.ts
@@ -3790,6 +3793,11 @@ var MARKER = "<!-- vpcdiff-action -->";
 var FAIL_ON = ["added", "changed", "unknown", "never"];
 var input = (env, name, fallback = "") => (env.vars[`INPUT_${name.toUpperCase()}`] ?? "").trim() || fallback;
 var escape = (s) => s.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+function setOutput(env, name, value) {
+  const file = env.vars.GITHUB_OUTPUT;
+  if (file) env.appendFile(file, `${name}=${value}
+`);
+}
 function setOutputs(env, result) {
   const file = env.vars.GITHUB_OUTPUT;
   if (!file) return;
@@ -3876,8 +3884,14 @@ async function run2(env) {
   }
   const s = result.summary;
   env.log(`vpcdiff: ${s.added} added, ${s.removed} removed, ${s.changed} changed, ${s.unknown} unknown, ${s.unchanged} unchanged`);
-  if (shouldFail(result, failOn)) {
+  const code2 = exitCode(result, failOn);
+  setOutput(env, "result", code2 === 1 ? "fail" : code2 === 3 ? "undecided" : "pass");
+  if (code2 === 1) {
     env.log(`::error::${escape(`vpcdiff: the plan has reachability changes at or above fail-on=${failOn}. See the job summary.`)}`);
+    return 1;
+  }
+  if (code2 === 3) {
+    env.log(`::error::${escape(`vpcdiff: the plan has paths at or above fail-on=${failOn} that vpcdiff cannot decide. Review them by hand; see the job summary.`)}`);
     return 1;
   }
   return 0;
