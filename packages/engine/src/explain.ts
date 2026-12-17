@@ -1,7 +1,8 @@
 // Plain-language explanations for the viewer: the verdict for a path in one sentence,
 // the rule that caused it, what to do next, short definitions for tooltips, and a
 // Markdown summary to paste into a pull request. Pure functions of the engine result.
-import type { Path, Result } from "./types.js";
+import type { Path, Result, Transport } from "./types.js";
+import { transportWeakened } from "./transport.js";
 import { isInternet, lanesOf, type CellState, type ColumnKey } from "./lanes.js";
 import { exceptOf } from "./sources.js";
 export { sourcesText, sourcesWiden, withoutControls } from "./sources.js";
@@ -360,6 +361,7 @@ export function planVerdict(result: Result): PlanVerdict {
   const opened = count((p) => p.change === "added" && isInternet(p));
   const openedInside = count((p) => p.change === "added" && !isInternet(p));
   const cutInside = count((p) => p.change === "removed" && !isInternet(p));
+  const weakTls = count((p) => transportWeakened(p));
   if (opened) {
     const wide = count((p) => p.change === "added" && p.after.sources.includes("internet"));
     const families = new Set(result.paths.filter((p) => p.change === "added" && p.after.sources.includes("internet")).map((p) => p.family ?? "ipv4"));
@@ -367,12 +369,13 @@ export function planVerdict(result: Result): PlanVerdict {
     return { tone: "danger", title: "Fix before merge", detail: wide ? `${plural(wide, "path opens", "paths open")} to ${any}` : `${plural(opened, "path opens", "paths open")} to some addresses` };
   }
   if (s.unknown) return { tone: "warning", title: "Check by hand", detail: `vpcdiff could not decide ${plural(s.unknown, "path", "paths")}` };
-  if (risky || s.changed || openedInside || cutInside) {
+  if (risky || s.changed || openedInside || cutInside || weakTls) {
     const parts = [
       cutInside ? `${plural(cutInside, "path", "paths")} inside the VPC ${cutInside === 1 ? "is" : "are"} cut` : "",
       openedInside ? `${plural(openedInside, "path opens", "paths open")} inside the VPC` : "",
       risky ? plural(risky, "outage risk", "outage risks") : "",
       s.changed ? plural(s.changed, "path changes sources", "paths change sources") : "",
+      weakTls ? `${plural(weakTls, "path loses", "paths lose")} post-quantum TLS` : "",
     ].filter(Boolean);
     return { tone: "warning", title: "Review before merge", detail: parts.join(" · ") };
   }
@@ -393,6 +396,8 @@ export function pathMarkdown(path: Path): string {
   if (v.cause && v.cause.rule) lines.push("", `Decided at the ${v.cause.hop} hop: ${mdCode(v.cause.rule)}`);
   if (v.action) lines.push("", mdText(v.action));
   if (v.snippet) lines.push("", "```hcl", v.snippet, "```");
+  const tls = transportLine(path);
+  if (tls) lines.push("", mdText(tls));
   return lines.join("\n");
 }
 
@@ -410,7 +415,7 @@ export function planMarkdown(name: string, result: Result, meta?: { version?: st
   const pv = planVerdict(result);
   const out = [`### vpcdiff · ${mdText(name)}`, "", `**${pv.title}:** ${pv.detail}.`, "", `${s.added} opened · ${s.removed} closed · ${s.changed} changed · ${s.unknown} unknown${risky ? ` · ${risky} outage risk` : ""}`, "", `Scope: ${SCOPE}.${result.notes.length ? ` ${result.notes.length} not modeled yet (listed below).` : ""}`];
   const items = result.paths
-    .filter((p) => p.change !== "unchanged" || p.outageRisk?.length)
+    .filter((p) => p.change !== "unchanged" || p.outageRisk?.length || transportChanged(p))
     .toSorted((a, b) => severityOf(a) - severityOf(b) || (a.id < b.id ? -1 : 1))
     .map((p) => {
       const [, ...rest] = pathMarkdown(p).split("\n");
@@ -424,4 +429,33 @@ export function planMarkdown(name: string, result: Result, meta?: { version?: st
     out.push("", `<sub>vpcdiff ${mdText(meta.version ?? "")}${meta.sha256 ? ` · plan sha256 ${meta.sha256.slice(0, 16)}` : ""}</sub>`);
   }
   return out.join("\n");
+}
+
+/* ---- Transport security (docs/semantics/transport.md, ADR 0012) ---- */
+
+export const KEY_EXCHANGE_TEXT: Record<Transport["keyExchange"], string> = {
+  "hybrid-pq": "hybrid post-quantum key exchange",
+  classical: "classical key exchange only",
+  none: "not encrypted (HTTP)",
+  "not-terminated": "TLS not terminated at the load balancer",
+  unknown: "key exchange unknown",
+};
+
+/** True when the plan changes the listener's key exchange or policy on this path. */
+export function transportChanged(path: Pick<Path, "transport">): boolean {
+  const b = path.transport?.before;
+  const a = path.transport?.after;
+  if (!b && !a) return false;
+  return b?.keyExchange !== a?.keyExchange || b?.policy !== a?.policy;
+}
+
+const sideText = (t: Transport) => `${KEY_EXCHANGE_TEXT[t.keyExchange]}${t.policy ? ` (${t.policy})` : ""}`;
+
+/** One line for reports, or undefined when the path has no transport. */
+export function transportLine(path: Pick<Path, "transport">): string | undefined {
+  const b = path.transport?.before;
+  const a = path.transport?.after;
+  if (!a) return b ? `TLS before the plan: ${sideText(b)}` : undefined;
+  if (!b || !transportChanged(path)) return `TLS: ${sideText(a)}`;
+  return `TLS ${transportWeakened(path) ? "weakened" : "changed"}: ${sideText(b)} before, ${sideText(a)} after`;
 }

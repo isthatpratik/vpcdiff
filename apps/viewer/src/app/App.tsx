@@ -3,7 +3,7 @@
 // path. An open card holds a path strip that shows the difference at a glance, and one
 // hop table where the hops that changed are open and the rest fold to a line. Nothing
 // leaves the tab.
-import { ENGINE_VERSION, type Path, type Result } from "@vpcdiff/engine";
+import { ENGINE_VERSION, transportWeakened, type Path, type Result } from "@vpcdiff/engine";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/litt/accordion";
 import { Button } from "@/components/litt/button";
@@ -14,7 +14,7 @@ import { Loading, Skeleton } from "@/components/litt/states";
 import { Tooltip, TooltipProvider } from "@/components/litt/tooltip";
 import { analyzeInWorker } from "../engine.ts";
 import { EXAMPLES } from "../examples.ts";
-import { CHANGE_HELP, changeWords, HOP_HELP, hopHelp, pathMarkdown, planMarkdown, planVerdict, portLabel, SCOPE, serviceOf, severityOf, verdictOf, type Tone, sourcesText } from "@vpcdiff/engine/explain";
+import { CHANGE_HELP, changeWords, HOP_HELP, hopHelp, pathMarkdown, planMarkdown, planVerdict, portLabel, SCOPE, serviceOf, severityOf, verdictOf, type Tone, sourcesText, KEY_EXCHANGE_TEXT, transportChanged } from "@vpcdiff/engine/explain";
 import { announce, Announcer, CopyButton } from "./copy.tsx";
 import { waiverEntry, WAIVER_DAYS } from "./waiver.ts";
 import { clearPlace, keptFile, placeExample, placeFile, placePath, readPlace } from "./place.ts";
@@ -412,12 +412,12 @@ function sourcesOf(path: Path): string[] {
 function Workspace({ name, result, sha256: hash, initialPath }: { name: string; result: Result; sha256?: string | undefined; initialPath?: string | undefined }) {
   const remembered = initialPath ? result.paths.find((p) => p.id === initialPath) : undefined;
   // A remembered path that the Changes view hides opens with All, so it stays open.
-  const [filter, setFilter] = useState<Filter>(remembered && remembered.change === "unchanged" && !remembered.outageRisk?.length ? "all" : "changes");
+  const [filter, setFilter] = useState<Filter>(remembered && remembered.change === "unchanged" && !remembered.outageRisk?.length && !transportChanged(remembered) ? "all" : "changes");
   const [query, setQuery] = useState("");
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return result.paths
-      .filter((p) => (filter === "all" ? true : filter === "changes" ? p.change !== "unchanged" || p.outageRisk : filter === "risk" ? p.outageRisk?.length : p.change === filter))
+      .filter((p) => (filter === "all" ? true : filter === "changes" ? p.change !== "unchanged" || p.outageRisk || transportChanged(p) : filter === "risk" ? p.outageRisk?.length : p.change === filter))
       .filter((p) => !q || [p.from, p.to, p.toType, `${p.protocol}/${p.ports}`, serviceOf(p.ports) ?? "", ...sourcesOf(p)].some((s) => s.toLowerCase().includes(q)))
       .toSorted((a, b) => severityOf(a) - severityOf(b) || (a.id < b.id ? -1 : 1));
   }, [result, filter, query]);
@@ -452,7 +452,7 @@ function Workspace({ name, result, sha256: hash, initialPath }: { name: string; 
     if (opening) setLastOpened(id);
     else if (lastOpened === id) setLastOpened([...openIds].find((x) => x !== id));
   };
-  const unchanged = result.paths.filter((p) => p.change === "unchanged" && !p.outageRisk).length;
+  const unchanged = result.paths.filter((p) => p.change === "unchanged" && !p.outageRisk && !transportChanged(p)).length;
   const risky = result.paths.filter((p) => p.outageRisk?.length).length;
   const list = useRef<HTMLUListElement>(null);
   const [notesOpen, setNotesOpen] = useState("");
@@ -663,12 +663,58 @@ function Workspace({ name, result, sha256: hash, initialPath }: { name: string; 
  * One path: a header row that says what changes, and, when open, the verdict and the
  * evidence. The header of an open card stays at the top while its detail scrolls by.
  */
+/** The badge of a path whose reachability does not change: why it is listed at all. */
+function unchangedLabel(path: Path): string {
+  if (path.outageRisk?.length) return "Outage risk";
+  if (transportWeakened(path)) return "TLS weakened";
+  if (transportChanged(path)) return "TLS changed";
+  return "No change";
+}
+
+/** The listener's TLS on this path, before and after (docs/semantics/transport.md). */
+function TransportPanel({ path }: { path: Path }) {
+  const { before, after } = path.transport ?? {};
+  const weak = transportWeakened(path);
+  const side = (word: string, t: NonNullable<typeof after>) => (
+    <div className="grid min-w-0 gap-1">
+      <dt className="text-litt-caption text-litt-fg-subtle">{word}</dt>
+      <dd className="grid gap-0.5">
+        <span className={`text-litt-small ${t.keyExchange === "hybrid-pq" ? "text-litt-fg" : "text-litt-fg-muted"}`}>{KEY_EXCHANGE_TEXT[t.keyExchange]}</span>
+        {t.policy && <span className="break-all font-litt-mono text-litt-caption text-litt-fg-subtle">{t.policy}</span>}
+      </dd>
+    </div>
+  );
+  const shown = after ?? before;
+  return (
+    <section aria-labelledby={`tls-${path.id}`} className="grid gap-3 rounded-xl border border-litt-line p-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-3">
+        <h3 id={`tls-${path.id}`} className="flex items-center gap-2 text-litt-small font-medium text-litt-fg">
+          <LockIcon aria-hidden="true" className="size-3.5 text-litt-fg-subtle" />
+          Transport
+          {weak && <span className="rounded-[4px] border border-litt-line px-1.5 text-litt-caption font-normal text-litt-warning">weakened</span>}
+        </h3>
+        {shown && (
+          <a href={shown.doc} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-litt-caption text-litt-fg-subtle underline-offset-2 hover:text-litt-fg hover:underline focus-visible:outline-2 focus-visible:outline-litt-focus">
+            AWS security policies <ArrowUpRightIcon aria-hidden="true" className="size-3" />
+          </a>
+        )}
+      </div>
+      <dl className="grid gap-4 sm:grid-cols-2">
+        {before && transportChanged(path) && side("Before", before)}
+        {after && side(before && transportChanged(path) ? "After" : "Listener", after)}
+        {!after && before && side("Before (the listener goes away)", before)}
+      </dl>
+      {shown && <p className="max-w-[68ch] text-litt-caption leading-relaxed text-litt-fg-muted">{shown.reason}.</p>}
+    </section>
+  );
+}
+
 function PathCard({ path, open, onToggle }: { path: Path; open: boolean; onToggle: () => void }) {
   const v = verdictOf(path);
   const src = sourcesOf(path);
   const body = `path-${path.id}`;
   const inside = !isInternet(path);
-  const label = path.change === "unchanged" ? (path.outageRisk?.length ? "Outage risk" : "No change") : ((inside && INSIDE_WORD[path.change]) || CHANGE_WORD[path.change]);
+  const label = path.change === "unchanged" ? unchangedLabel(path) : ((inside && INSIDE_WORD[path.change]) || CHANGE_WORD[path.change]);
   return (
     <article className={`rounded-xl border transition-colors duration-200 ${open ? "border-litt-line-strong" : "border-litt-line hover:border-litt-line-strong"}`} aria-labelledby={`${body}-title`}>
       <h2 id={`${body}-title`} className={`sticky top-0 z-20 rounded-t-xl bg-litt-canvas ${open ? "border-b border-litt-line" : "rounded-b-xl"}`}>
@@ -966,10 +1012,11 @@ function PathBody({ path }: { path: Path }) {
             <TargetIcon type={path.toType} className="size-4" />
             {TYPE_NAME[path.toType] ?? path.toType}
           </span>
-          {path.change !== "unchanged" && isInternet(path) ? <ChangeTag change={path.change} /> : <span className={`rounded-[4px] border border-litt-line px-2 py-0.5 ${TONE_TEXT[verdictOf(path).tone]}`}>{path.change === "unchanged" ? "Outage risk" : verdictOf(path).title}</span>}
+          {path.change !== "unchanged" && isInternet(path) ? <ChangeTag change={path.change} /> : <span className={`rounded-[4px] border border-litt-line px-2 py-0.5 ${TONE_TEXT[verdictOf(path).tone]}`}>{path.change === "unchanged" ? unchangedLabel(path) : verdictOf(path).title}</span>}
           <span className="text-litt-small md:hidden">{changeWords(path)}</span>
         </p>
         <VerdictPanel path={path} />
+        {path.transport && <TransportPanel path={path} />}
 
         {/* One evidence panel: the strip at a glance, then the hops in full. */}
         <section className="min-w-0 overflow-hidden rounded-xl border border-litt-line" aria-labelledby="hops-title">

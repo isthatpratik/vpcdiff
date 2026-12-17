@@ -3366,6 +3366,11 @@ function withTransport(paths, before, after) {
     return { ...p, transport: { ...b ? { before: b } : {}, ...a ? { after: a } : {} } };
   });
 }
+function transportWeakened(p) {
+  const b = p.transport?.before?.keyExchange;
+  const a = p.transport?.after?.keyExchange;
+  return b === "hybrid-pq" && a !== void 0 && a !== "hybrid-pq";
+}
 
 // ../engine/src/types.ts
 var RESULT_FORMAT = "0.2";
@@ -4011,6 +4016,27 @@ function mdText(value) {
 function htmlText(value) {
   return value.replace(/[\r\n]+/g, " ").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replace(/@/g, "@\u200B").replace(/\b(https?|ftp):\/\//gi, "$1:\u200B//").replace(/\bwww\./gi, "www\u200B.");
 }
+var KEY_EXCHANGE_TEXT = {
+  "hybrid-pq": "hybrid post-quantum key exchange",
+  classical: "classical key exchange only",
+  none: "not encrypted (HTTP)",
+  "not-terminated": "TLS not terminated at the load balancer",
+  unknown: "key exchange unknown"
+};
+function transportChanged(path) {
+  const b = path.transport?.before;
+  const a = path.transport?.after;
+  if (!b && !a) return false;
+  return b?.keyExchange !== a?.keyExchange || b?.policy !== a?.policy;
+}
+var sideText = (t) => `${KEY_EXCHANGE_TEXT[t.keyExchange]}${t.policy ? ` (${t.policy})` : ""}`;
+function transportLine(path) {
+  const b = path.transport?.before;
+  const a = path.transport?.after;
+  if (!a) return b ? `TLS before the plan: ${sideText(b)}` : void 0;
+  if (!b || !transportChanged(path)) return `TLS: ${sideText(a)}`;
+  return `TLS ${transportWeakened(path) ? "weakened" : "changed"}: ${sideText(b)} before, ${sideText(a)} after`;
+}
 
 // ../cli/src/waivers.ts
 var WaiverError = class extends Error {
@@ -4076,12 +4102,13 @@ var ORDER = ["added", "removed", "changed", "unknown", "unchanged"];
 var ICON = { added: "\u{1F534}", removed: "\u{1F7E2}", changed: "\u{1F7E0}", unknown: "\u26AA", unchanged: "\xB7" };
 var waivedLine = (w) => `waived until ${w.expires} by ${w.owner}: ${w.reason}`;
 function visiblePaths(result, opts) {
-  return result.paths.filter((p) => opts.all || p.change !== "unchanged" || p.outageRisk).toSorted((a, b) => ORDER.indexOf(a.change) - ORDER.indexOf(b.change) || a.id.localeCompare(b.id));
+  return result.paths.filter((p) => opts.all || p.change !== "unchanged" || p.outageRisk || transportChanged(p)).toSorted((a, b) => ORDER.indexOf(a.change) - ORDER.indexOf(b.change) || a.id.localeCompare(b.id));
 }
 function summaryLine(result) {
   const s = result.summary;
   const risk = result.paths.filter((p) => p.outageRisk).length;
-  return `${s.added} added, ${s.removed} removed, ${s.changed} changed, ${s.unknown} unknown, ${s.unchanged} unchanged${risk ? `; ${risk} with outage risk` : ""}`;
+  const weak = result.paths.filter((p) => transportWeakened(p)).length;
+  return `${s.added} added, ${s.removed} removed, ${s.changed} changed, ${s.unknown} unknown, ${s.unchanged} unchanged${risk ? `; ${risk} with outage risk` : ""}${weak ? `; ${weak} with weakened TLS` : ""}`;
 }
 var riskLine = (p) => `outage risk: the plan replaces ${(p.outageRisk ?? []).join(", ")} by deleting before creating; traffic on this path can drop during apply (consider create_before_destroy)`;
 function outcomeLine(o, provider) {
@@ -4111,6 +4138,10 @@ function renderMarkdown(result, opts) {
       if (w) lines.push(`> Waived: ${p.from === "internet" ? "" : `${code(p.from)} \u2192 `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(waivedLine(w))}`, "");
     }
     for (const p of paths.filter((x) => x.outageRisk)) lines.push(`> \u26A0\uFE0F ${p.from === "internet" ? "" : `${code(p.from)} \u2192 `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(riskLine(p))}`, "");
+    for (const p of paths) {
+      const tls = transportLine(p);
+      if (tls) lines.push(`> ${transportWeakened(p) ? "\u26A0\uFE0F " : "\u{1F512} "}${code(p.to)} ${p.protocol}/${p.ports}: ${md(tls)}`, "");
+    }
     for (const p of paths) {
       const explain = p.after.verdict === "absent" ? p.before : p.after;
       if (!explain.hops.length) continue;
@@ -4151,7 +4182,9 @@ var RULES = [
   { id: "VPCD003", name: "PathUndecided", short: "vpcdiff cannot decide this path", full: "A value the path depends on is known only at apply time, or a resource is not modeled. Review the path by hand.", level: "warning", severity: "5.0", tags: ["security", "network"] },
   { id: "VPCD004", name: "PathChanged", short: "The plan changes a network path", full: "The plan opens or cuts a path inside the network, or changes which sources reach it. Often intended; check that it is.", level: "warning", severity: "3.0", tags: ["security", "network"] },
   { id: "VPCD005", name: "InternetExposureRemoved", short: "The plan closes a path from the internet", full: "After this plan, traffic from the internet no longer reaches this resource on this port. Check that no client still needs it.", level: "note", tags: ["network"] },
-  { id: "VPCD006", name: "OutageRisk", short: "Traffic on this path can drop during apply", full: "The plan replaces a resource on an open path by deleting it before it creates the new one. Consider create_before_destroy.", level: "warning", tags: ["reliability", "network"] }
+  { id: "VPCD006", name: "OutageRisk", short: "Traffic on this path can drop during apply", full: "The plan replaces a resource on an open path by deleting it before it creates the new one. Consider create_before_destroy.", level: "warning", tags: ["reliability", "network"] },
+  { id: "VPCD007", name: "TransportClassical", short: "A changed public listener has no post-quantum key exchange", full: "The load balancer listener on this internet path uses classical key exchange only, or no TLS at all. Consider a security policy with PQ in its name, for example ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09.", level: "note", tags: ["security", "cryptography", "post-quantum"] },
+  { id: "VPCD008", name: "TransportWeakened", short: "The plan removes post-quantum key exchange from a public listener", full: "Before the plan, the load balancer listener on this internet path used a security policy with hybrid post-quantum key exchange. After it, it does not. Traffic recorded now can be decrypted later by a quantum computer. Use a policy with PQ in its name.", level: "warning", severity: "5.0", tags: ["security", "cryptography", "post-quantum"] }
 ];
 var RULE_INDEX = new Map(RULES.map((r, i) => [r.id, i]));
 function ruleFor(path, failsAdded) {
@@ -4180,14 +4213,14 @@ function renderSarif(result, opts) {
     const primary = v.cause?.resource && opts.locate?.(v.cause.resource) ? v.cause.resource : path.to;
     const related = primary === path.to ? [] : [{ id: 1, ...location(path.to), message: { text: `target: ${path.to}` } }];
     const waived = waiverFor(opts.waivers, path);
-    const add = (ruleId, text) => results.push({
+    const add = (ruleId, text, at = primary) => results.push({
       ...waived ? { suppressions: [{ kind: "external", status: "accepted", justification: `${waived.reason} (${waived.owner}, until ${waived.expires})` }] } : {},
       ruleId,
       ruleIndex: RULE_INDEX.get(ruleId),
       level: RULES[RULE_INDEX.get(ruleId) ?? 0]?.level,
       message: { text },
-      locations: [location(primary)],
-      ...related.length ? { relatedLocations: related } : {},
+      locations: [location(at)],
+      ...at === primary && related.length ? { relatedLocations: related } : {},
       partialFingerprints: { "vpcdiffPath/v1": `${ruleId}:${path.id}` }
     });
     const rule = ruleFor(path, failsAdded);
@@ -4198,6 +4231,12 @@ function renderSarif(result, opts) {
       add(rule, parts.join(" "));
     }
     if (path.outageRisk?.length) add("VPCD006", `Outage risk: ${where}. The plan replaces ${path.outageRisk.join(", ")} by deleting before creating.`);
+    const tls = path.transport?.after;
+    if (tls && path.after.verdict === "allowed") {
+      const listener = tls.listener && opts.locate?.(tls.listener) ? tls.listener : primary;
+      if (transportWeakened(path)) add("VPCD008", `${transportLine(path)}: ${where}. ${tls.reason}.`, listener);
+      else if (tls.keyExchange === "classical" || tls.keyExchange === "none") add("VPCD007", `${transportLine(path)}: ${where}. ${tls.reason}.`, listener);
+    }
   }
   const sarif = {
     $schema: "https://json.schemastore.org/sarif-2.1.0.json",

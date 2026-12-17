@@ -2,8 +2,8 @@
 // results. Spec: https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html
 // GitHub's subset: https://docs.github.com/code-security/code-scanning/integrating-with-code-scanning/sarif-support-for-code-scanning
 
-import type { Path, Result } from "@vpcdiff/engine";
-import { fromText, portLabel, verdictOf } from "@vpcdiff/engine/explain";
+import { transportWeakened, type Path, type Result } from "@vpcdiff/engine";
+import { fromText, portLabel, transportLine, verdictOf } from "@vpcdiff/engine/explain";
 import { failingPaths, outcomeLine, visiblePaths } from "./render.ts";
 import type { SourceLocation } from "./source.ts";
 import { waiverFor, type Waivers } from "./waivers.ts";
@@ -30,6 +30,8 @@ export const RULES: Rule[] = [
   { id: "VPCD004", name: "PathChanged", short: "The plan changes a network path", full: "The plan opens or cuts a path inside the network, or changes which sources reach it. Often intended; check that it is.", level: "warning", severity: "3.0", tags: ["security", "network"] },
   { id: "VPCD005", name: "InternetExposureRemoved", short: "The plan closes a path from the internet", full: "After this plan, traffic from the internet no longer reaches this resource on this port. Check that no client still needs it.", level: "note", tags: ["network"] },
   { id: "VPCD006", name: "OutageRisk", short: "Traffic on this path can drop during apply", full: "The plan replaces a resource on an open path by deleting it before it creates the new one. Consider create_before_destroy.", level: "warning", tags: ["reliability", "network"] },
+  { id: "VPCD007", name: "TransportClassical", short: "A changed public listener has no post-quantum key exchange", full: "The load balancer listener on this internet path uses classical key exchange only, or no TLS at all. Consider a security policy with PQ in its name, for example ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09.", level: "note", tags: ["security", "cryptography", "post-quantum"] },
+  { id: "VPCD008", name: "TransportWeakened", short: "The plan removes post-quantum key exchange from a public listener", full: "Before the plan, the load balancer listener on this internet path used a security policy with hybrid post-quantum key exchange. After it, it does not. Traffic recorded now can be decrypted later by a quantum computer. Use a policy with PQ in its name.", level: "warning", severity: "5.0", tags: ["security", "cryptography", "post-quantum"] },
 ];
 const RULE_INDEX = new Map(RULES.map((r, i) => [r.id, i]));
 
@@ -73,15 +75,15 @@ export function renderSarif(result: Result, opts: SarifOptions): string {
     const primary = v.cause?.resource && opts.locate?.(v.cause.resource) ? v.cause.resource : path.to;
     const related = primary === path.to ? [] : [{ id: 1, ...location(path.to), message: { text: `target: ${path.to}` } }];
     const waived = waiverFor(opts.waivers, path);
-    const add = (ruleId: string, text: string) =>
+    const add = (ruleId: string, text: string, at = primary) =>
       results.push({
         ...(waived ? { suppressions: [{ kind: "external", status: "accepted", justification: `${waived.reason} (${waived.owner}, until ${waived.expires})` }] } : {}),
         ruleId,
         ruleIndex: RULE_INDEX.get(ruleId),
         level: RULES[RULE_INDEX.get(ruleId) ?? 0]?.level,
         message: { text },
-        locations: [location(primary)],
-        ...(related.length ? { relatedLocations: related } : {}),
+        locations: [location(at)],
+        ...(at === primary && related.length ? { relatedLocations: related } : {}),
         partialFingerprints: { "vpcdiffPath/v1": `${ruleId}:${path.id}` },
       });
     const rule = ruleFor(path, failsAdded);
@@ -92,6 +94,12 @@ export function renderSarif(result: Result, opts: SarifOptions): string {
       add(rule, parts.join(" "));
     }
     if (path.outageRisk?.length) add("VPCD006", `Outage risk: ${where}. The plan replaces ${path.outageRisk.join(", ")} by deleting before creating.`);
+    const tls = path.transport?.after;
+    if (tls && path.after.verdict === "allowed") {
+      const listener = tls.listener && opts.locate?.(tls.listener) ? tls.listener : primary;
+      if (transportWeakened(path)) add("VPCD008", `${transportLine(path)}: ${where}. ${tls.reason}.`, listener);
+      else if (tls.keyExchange === "classical" || tls.keyExchange === "none") add("VPCD007", `${transportLine(path)}: ${where}. ${tls.reason}.`, listener);
+    }
   }
   const sarif = {
     $schema: "https://json.schemastore.org/sarif-2.1.0.json",
