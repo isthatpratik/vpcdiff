@@ -3,16 +3,17 @@
 All notable changes. Versions follow [Semantic Versioning](https://semver.org/). The result
 format stays `0.2`; new fields are additive (ADR 0011, ADR 0012).
 
-## Unreleased
+## 0.5.0 (2026-12-17)
 
 - Paths to the internet (egress), opt-in: `--egress` (CLI), `egress` (Action and MCP tool),
   and an Outbound switch in the viewer. Outbound paths go through the egress rules, the
   subnet's network ACL, the route, and an internet gateway or a public NAT gateway. SARIF
   rule VPCD009. They fail only `--fail-on changed`. Spec: `docs/semantics/egress.md`,
-  ADR 0013. (#183, this change)
+  ADR 0013. (#183, #184)
 - `vpcdiff init` writes a GitHub workflow for pull requests: pinned actions (vpcdiff to the
-  release commit), least-privilege permissions, SARIF upload, no stored credentials.
+  release commit), least-privilege permissions, SARIF upload, no stored credentials. (#186)
 - Fixture `egress-nat-opened`: a real plan for paths to the internet, with a written proof.
+  (#185)
 - `stripKeys` runs in linear time on hostile addresses (CodeQL). (#183)
 
 ## 0.4.0 (2026-12-17)
