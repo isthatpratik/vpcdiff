@@ -1,0 +1,32 @@
+# Scans for weak or quantum-vulnerable cryptography (RSA, ECC, MD5, SHA-1, short keys).
+# https://github.com/hyperlativeai/jade-check
+# deep-scan stays off: no file contents leave the runner. Each run sends the key,
+# the repository name, and the CLI version. Pushes to main also send a crypto
+# inventory (algorithm names, file paths, line numbers), not file contents.
+name: JadeCheck
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: jade-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  jade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: hyperlativeai/jade-check@7fa28b1fb4efe9f14bd4a8d1b2c2861dcffa4fa4 # v1.0.1
+        with:
+          jade-key: ${{ secrets.JADE_KEY }}
