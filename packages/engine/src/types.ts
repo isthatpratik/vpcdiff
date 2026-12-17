@@ -21,6 +21,8 @@ export type HopKind =
   | "target-nacl-outbound"
   | "source-nacl-inbound"
   | "target-route"
+  // Paths to the internet (docs/semantics/egress.md, ADR 0013).
+  | "nat-gateway"
   // Google Cloud (docs/semantics/gcp.md, ADR 0011).
   | "firewall"
   // Azure (docs/semantics/azure.md): the subnet's and the interface's network security groups.
@@ -54,10 +56,15 @@ export interface Outcome {
 
 export interface Path {
   id: string;
-  /** "internet", or the address of the source endpoint for a path inside the VPC. */
+  /** "internet", or the address of the source endpoint (a path inside the VPC, or an outbound path). */
   from: string;
   /** Resource type of the source endpoint. Absent for internet paths. */
   fromType?: string;
+  /**
+   * "outbound" for a path from an endpoint to the internet (ADR 0013): `to` is "internet",
+   * and `sources` in each outcome holds the public destinations. Absent for other paths.
+   */
+  direction?: "outbound";
   /** "ipv6" for an IPv6 path from the internet; absent for IPv4. */
   family?: "ipv6";
   /** The cloud: "gcp" or "azure". Absent for AWS (ADR 0011). */
