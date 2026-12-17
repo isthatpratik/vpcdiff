@@ -40,7 +40,7 @@ jobs:
           cd "$RUNNER_TEMP/clean"
           npm init -y >/dev/null
           # Our own tarball from the step above, on purpose outside the lockfile.
-          npm install "$RUNNER_TEMP"/vpcdiff-*.tgz # zizmor: ignore[adhoc-packages]
+          npm install "$RUNNER_TEMP"/vpcdiff-*.tgz
           test "$(ls node_modules)" = "vpcdiff"
           npx --no-install vpcdiff --version
       - name: Check that the viewer build blocks network requests
