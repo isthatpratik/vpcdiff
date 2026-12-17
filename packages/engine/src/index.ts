@@ -8,9 +8,11 @@ import { AzureModel, type AzVm } from "./azure/model.js";
 import { formatPorts, union, type IntervalSet, type Range } from "./intervals.js";
 import { ModelBuilder, type Endpoint } from "./model.js";
 import { cmp, parsePlan, PlanError, type Ambiguity, type Snapshot } from "./plan.js";
+import { withTransport } from "./transport.js";
 import { RESULT_FORMAT, type Change, type Note, type Outcome, type Path, type Protocol, type Result } from "./types.js";
 
 export { PlanError } from "./plan.js";
+export { transportWeakened } from "./transport.js";
 
 /**
  * Limits that keep a crafted plan from using all memory or time. A plan hits them only when
@@ -409,7 +411,7 @@ function run(plan: unknown, budget: Budget, pins: ReadonlyMap<string, string>): 
   const merged = new Map<string, string[]>();
   for (const n of notes) merged.set(n.resource, [...new Set([...(merged.get(n.resource) ?? []), n.message])]);
   const unique = [...merged.entries()].map(([resource, messages]) => ({ resource, message: messages.toSorted(cmp).join("; ") })).toSorted((x, y) => cmp(x.resource, y.resource));
-  return { result: { format: RESULT_FORMAT, summary, paths, notes: unique }, ambiguous: new Map([...before.ambiguous, ...after.ambiguous]) };
+  return { result: { format: RESULT_FORMAT, summary, paths: withTransport(paths, before, after), notes: unique }, ambiguous: new Map([...before.ambiguous, ...after.ambiguous]) };
 }
 
 /** Ports any placement of `t` opens to a group of any placement of `a`. */

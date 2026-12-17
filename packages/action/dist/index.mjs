@@ -3308,6 +3308,55 @@ function azureCuts(vm) {
   return cuts;
 }
 
+// ../engine/src/transport.ts
+var ALB_DOC = "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/describe-ssl-policies.html";
+var NLB_DOC = "https://docs.aws.amazon.com/elasticloadbalancing/latest/network/describe-ssl-policies.html";
+var API_DEFAULT_POLICY = "ELBSecurityPolicy-2016-08";
+var LISTENER_TYPES = /* @__PURE__ */ new Set(["aws_lb_listener", "aws_alb_listener"]);
+var LB_TYPES = /* @__PURE__ */ new Set(["aws_lb", "aws_alb"]);
+function listenersOf(s, lb) {
+  const arn = typeof lb.values.arn === "string" ? lb.values.arn : typeof lb.values.id === "string" ? lb.values.id : void 0;
+  const out = [];
+  for (const r of s.resources.values()) {
+    if (!LISTENER_TYPES.has(r.type)) continue;
+    const ref = r.refs.load_balancer_arn ?? [];
+    if (ref.includes(lb.address) || arn !== void 0 && r.values.load_balancer_arn === arn) out.push(r);
+  }
+  return out.toSorted((a, b) => cmp(a.address, b.address));
+}
+var protocolsOf = (proto) => proto === "UDP" ? ["udp"] : proto === "TCP_UDP" ? ["tcp", "udp"] : ["tcp"];
+function transportOn(s, target, protocol, ports) {
+  const lb = s.resources.get(target);
+  if (!lb || !LB_TYPES.has(lb.type) || !/^\d+$/.test(ports)) return void 0;
+  const port = Number(ports);
+  const doc = lb.values.load_balancer_type === "network" ? NLB_DOC : ALB_DOC;
+  for (const l of listenersOf(s, lb)) {
+    if (isUnknown(l, ["port"]) || isUnknown(l, ["protocol"]) || Number(l.values.port) !== port) continue;
+    const proto = String(l.values.protocol ?? "").toUpperCase();
+    if (!protocolsOf(proto).includes(protocol)) continue;
+    const base = { listener: l.address, protocol: proto, doc };
+    if (proto === "HTTP") return { ...base, policy: "", keyExchange: "none", reason: `${l.address} is an HTTP listener: traffic is not encrypted at the load balancer` };
+    if (proto !== "HTTPS" && proto !== "TLS") return { ...base, policy: "", keyExchange: "not-terminated", reason: `${l.address} is a ${proto} listener: the load balancer does not terminate TLS; any TLS is between the client and the targets` };
+    const policy = l.values.ssl_policy;
+    if (isUnknown(l, ["ssl_policy"]) || typeof policy !== "string" || policy === "") {
+      if (l.configured.has("ssl_policy")) return { ...base, policy: "", keyExchange: "unknown", reason: `${l.address} ssl_policy is known only after apply` };
+      return { ...base, policy: API_DEFAULT_POLICY, keyExchange: "classical", reason: `${l.address} sets no ssl_policy, so AWS uses ${API_DEFAULT_POLICY}: classical key exchange only` };
+    }
+    if (policy.includes("-PQ-")) return { ...base, policy, keyExchange: "hybrid-pq", reason: `${l.address} uses ${policy}: hybrid post-quantum key exchange (ML-KEM with a classical key exchange)` };
+    return { ...base, policy, keyExchange: "classical", reason: `${l.address} uses ${policy}: classical key exchange only` };
+  }
+  return void 0;
+}
+function withTransport(paths, before, after) {
+  return paths.map((p) => {
+    if (p.from !== "internet") return p;
+    const b = transportOn(before, p.to, p.protocol, p.ports);
+    const a = transportOn(after, p.to, p.protocol, p.ports);
+    if (!b && !a) return p;
+    return { ...p, transport: { ...b ? { before: b } : {}, ...a ? { after: a } : {} } };
+  });
+}
+
 // ../engine/src/types.ts
 var RESULT_FORMAT = "0.2";
 
@@ -3616,7 +3665,7 @@ function run(plan, budget, pins) {
   const merged = /* @__PURE__ */ new Map();
   for (const n of notes) merged.set(n.resource, [.../* @__PURE__ */ new Set([...merged.get(n.resource) ?? [], n.message])]);
   const unique = [...merged.entries()].map(([resource, messages]) => ({ resource, message: messages.toSorted(cmp).join("; ") })).toSorted((x, y) => cmp(x.resource, y.resource));
-  return { result: { format: RESULT_FORMAT, summary, paths, notes: unique }, ambiguous: new Map([...before.ambiguous, ...after.ambiguous]) };
+  return { result: { format: RESULT_FORMAT, summary, paths: withTransport(paths, before, after), notes: unique }, ambiguous: new Map([...before.ambiguous, ...after.ambiguous]) };
 }
 function pairPorts(a, t, p) {
   let out = [];

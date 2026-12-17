@@ -123,6 +123,11 @@ through the VPC's internet gateway by longest prefix match.
 The change is `added`, `removed`, `changed` (both allowed, different sources), `unchanged`,
 or `unknown` (either side unknown).
 
+**Transport, per path to a load balancer:** the listener on the path's port, its protocol
+and security policy, and whether its key exchange is hybrid post-quantum, classical, not
+encrypted, or not terminated at the load balancer, before and after. It never changes the
+verdict ([ADR 0012](../adr/0012-transport-security.md), [spec](../semantics/transport.md)).
+
 ## 6. Pipeline
 
 ```
