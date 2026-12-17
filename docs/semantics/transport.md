@@ -32,6 +32,15 @@ so a listener port is its own segment.
 No listener on the port (for example a security group that opens a port no listener uses):
 no transport is reported.
 
+The engine links a listener to its load balancer the same way the model does for listener
+ports (`load_balancer_arn`, through references, `count`, `for_each`, and modules). It never
+guesses, so the key exchange is `unknown` when:
+
+- the load balancer of any `aws_lb_listener` in the plan is unknown until apply (that
+  listener could be the one on this port);
+- the port or protocol of a listener on this load balancer is unknown until apply;
+- the path covers a port range, not one listener port.
+
 ## Result
 
 `Path.transport` (optional, additive; result format stays `0.2`, as in ADR 0011):
@@ -61,7 +70,7 @@ neither side has one.
 
 ## Slice 1 scope
 
-AWS `aws_lb_listener` (also `aws_alb_listener`) on `aws_lb` paths from the internet, IPv4
+AWS `aws_lb_listener` on `aws_lb` paths from the internet, IPv4
 and IPv6. Not yet: Classic Load Balancers (`aws_elb`), CloudFront (every viewer policy
 offers hybrid key exchange since September 2025), API Gateway, Google Cloud and Azure load
 balancers, and the certificate's key algorithm (a signature, not key exchange).

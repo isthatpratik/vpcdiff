@@ -2,7 +2,7 @@
 // TLS, and is its key exchange post-quantum? Spec: docs/semantics/transport.md (ADR 0012).
 // It never changes a verdict; it is a property of the path.
 
-import { cmp, isUnknown, type Resource, type Snapshot } from "./plan.js";
+import { cmp, isNull, isUnknown, resolveRef, type Resource, type Snapshot } from "./plan.js";
 import type { Path, Transport } from "./types.js";
 
 // "Security policies with PQ in their names offer hybrid post-quantum key exchange."
@@ -13,31 +13,48 @@ const NLB_DOC = "https://docs.aws.amazon.com/elasticloadbalancing/latest/network
 // A listener created through the API without a policy gets this one (same pages, "Considerations").
 export const API_DEFAULT_POLICY = "ELBSecurityPolicy-2016-08";
 
-const LISTENER_TYPES = new Set(["aws_lb_listener", "aws_alb_listener"]);
-const LB_TYPES = new Set(["aws_lb", "aws_alb"]);
+// The model links listeners only of these types (model.ts listenerGroup); transport uses the same.
+const LISTENER_TYPE = "aws_lb_listener";
+const LB_TYPE = "aws_lb";
 
-/** Listeners of `lb` in a snapshot, linked by reference or by the load balancer's ARN. */
-function listenersOf(s: Snapshot, lb: Resource): Resource[] {
-  const arn = typeof lb.values.arn === "string" ? lb.values.arn : typeof lb.values.id === "string" ? lb.values.id : undefined;
+type Linked = { listeners: Resource[] } | { unknown: string };
+
+/**
+ * Listeners of `lb`, resolved like the model resolves them (count, for_each, and modules included).
+ * When any listener's link is unknown, the set of listeners is unknown: never guess.
+ */
+function listenersOf(s: Snapshot, lb: Resource): Linked {
   const out: Resource[] = [];
   for (const r of s.resources.values()) {
-    if (!LISTENER_TYPES.has(r.type)) continue;
-    const ref = r.refs.load_balancer_arn ?? [];
-    if (ref.includes(lb.address) || (arn !== undefined && r.values.load_balancer_arn === arn)) out.push(r);
+    if (r.type !== LISTENER_TYPE) continue;
+    if (isNull(r, "load_balancer_arn")) continue;
+    const ref = resolveRef(s, r, "load_balancer_arn", LB_TYPE);
+    if (ref.kind === "external") continue;
+    if (ref.kind === "unknown") return { unknown: `${r.address}: the load balancer of this listener is unknown until apply` };
+    if (ref.address === lb.address) out.push(r);
   }
-  return out.toSorted((a, b) => cmp(a.address, b.address));
+  return { listeners: out.toSorted((a, b) => cmp(a.address, b.address)) };
 }
 
 const protocolsOf = (proto: string): Path["protocol"][] => (proto === "UDP" ? ["udp"] : proto === "TCP_UDP" ? ["tcp", "udp"] : ["tcp"]);
 
+const unknownTransport = (reason: string, doc: string): Transport => ({ listener: "", protocol: "", policy: "", keyExchange: "unknown", reason, doc });
+
 /** The transport for one side, or undefined when no listener serves the port. */
 export function transportOn(s: Snapshot, target: string, protocol: Path["protocol"], ports: string): Transport | undefined {
   const lb = s.resources.get(target);
-  if (!lb || !LB_TYPES.has(lb.type) || !/^\d+$/.test(ports)) return undefined;
-  const port = Number(ports);
+  if (!lb || lb.type !== LB_TYPE) return undefined;
   const doc = lb.values.load_balancer_type === "network" ? NLB_DOC : ALB_DOC;
-  for (const l of listenersOf(s, lb)) {
-    if (isUnknown(l, ["port"]) || isUnknown(l, ["protocol"]) || Number(l.values.port) !== port) continue;
+  const linked = listenersOf(s, lb);
+  if ("unknown" in linked) return unknownTransport(linked.unknown, doc);
+  if (!linked.listeners.length) return undefined;
+  if (!/^\d+$/.test(ports)) return unknownTransport(`the path covers ports ${ports}, not one listener port`, doc);
+  const port = Number(ports);
+  for (const l of linked.listeners) {
+    if (isUnknown(l, ["port"]) || isUnknown(l, ["protocol"])) return unknownTransport(`${l.address}: port or protocol is unknown until apply`, doc);
+  }
+  for (const l of linked.listeners) {
+    if (Number(l.values.port) !== port) continue;
     const proto = String(l.values.protocol ?? "").toUpperCase();
     if (!protocolsOf(proto).includes(protocol)) continue;
     const base = { listener: l.address, protocol: proto, doc };

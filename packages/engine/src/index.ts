@@ -221,10 +221,18 @@ const MAX_VARIANTS = 8;
 
 /**
  * Everything a decision says about a path except the explanation: ports, protocol, sources,
- * verdicts, and outage risk. Hops and reasons name the instance that was tried, so they differ.
+ * verdicts, outage risk, and transport key exchange. Hops and reasons name the instance that was tried, so they differ.
  */
 const signature = (r: Result): string =>
-  JSON.stringify(r.paths.map(({ before, after, ...path }) => ({ ...path, before: { verdict: before.verdict, sources: before.sources }, after: { verdict: after.verdict, sources: after.sources } })));
+  JSON.stringify(
+    r.paths.map(({ before, after, transport, ...path }) => ({
+      ...path,
+      before: { verdict: before.verdict, sources: before.sources },
+      after: { verdict: after.verdict, sources: after.sources },
+      // Transport reasons name the listener that was tried; compare only what it decides.
+      transport: [transport?.before, transport?.after].map((t) => (t ? [t.keyExchange, t.protocol, t.policy] : null)),
+    })),
+  );
 
 /**
  * Analyzes the plan. An attribute that the configuration ties to one of several instances,

@@ -2,7 +2,7 @@ import { ALL_IPV4, ALL_PORTS, cidrPrefixLength, cidrToSet, fromRanges, type Inte
 import { cidr6ToSet, fromRanges6, IPV6_MAX, prefixLength6, type Set6 } from "./intervals6.js";
 
 const IPV6_ALL: Set6 = [[0n, IPV6_MAX]];
-import { cmp, fromConfig, hasUnknown, instanceOf, isObj, isUnknown, localize, resolveRef, resolveRefs, type Obj, type Ref, type Resource, type Snapshot } from "./plan.js";
+import { cmp, fromConfig, hasUnknown, instanceOf, isNull, isObj, isUnknown, localize, resolveRef, resolveRefs, type Obj, type Ref, type Resource, type Snapshot } from "./plan.js";
 
 export type Known<T> = { ok: true; value: T } | { ok: false; reason: string };
 const known = <T>(value: T): Known<T> => ({ ok: true, value });
@@ -247,7 +247,6 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
  * the configuration sets it; otherwise the provider computes it (for example
  * `aws_eip.network_interface` after an instance association).
  */
-const isNull = (r: Resource, attr: string) => (isUnknown(r, [attr]) ? !r.configured.has(attr) : r.values[attr] === null || r.values[attr] === undefined || r.values[attr] === "");
 
 export function normalizeProtocol(p: unknown): RuleProtocol {
   const s = String(p).toLowerCase();

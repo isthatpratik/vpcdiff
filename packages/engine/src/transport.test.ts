@@ -59,4 +59,22 @@ describe("transport on load balancer paths", () => {
     const p = only(analyze(plan(network({ instance: null, sg }, [subnet2, assoc2, lbUnknown, l]))).paths);
     expect(p.transport?.after?.keyExchange).toBe("hybrid-pq");
   });
+
+  it("links a listener to a load balancer inside a keyed module by reference", () => {
+    const mod: [string, string] = ["net", '["a"]'];
+    const lbMod = res("aws_lb", "web", { internal: false, load_balancer_type: "application", subnets: ["subnet-1", "subnet-2"], subnet_mapping: [], security_groups: ["sg-1"] }, { unknown: { arn: true, id: true }, module: mod });
+    const l = listener({ load_balancer_arn: null }, { unknown: { load_balancer_arn: true }, config: { load_balancer_arn: ["aws_lb.web"] }, module: mod });
+    const p = only(analyze(plan(network({ instance: null, sg }, [subnet2, assoc2, lbMod, l]))).paths);
+    expect(p.to).toBe('module.net["a"].aws_lb.web');
+    expect(p.transport?.after).toMatchObject({ listener: 'module.net["a"].aws_lb_listener.https', keyExchange: "hybrid-pq" });
+  });
+
+  it("is unknown, not absent, when a listener's load balancer or port is unknown", () => {
+    const unlinked = listener({ load_balancer_arn: null }, { unknown: { load_balancer_arn: true }, config: { load_balancer_arn: ["var.lb"] } });
+    const a = pathWith(unlinked).transport?.after;
+    expect(a?.keyExchange).toBe("unknown");
+    expect(a?.reason).toContain("load balancer of this listener is unknown");
+    const port = pathWith(listener({ port: null }, { unknown: { port: true }, config: { port: ["var.port"] } })).transport?.after;
+    expect(port?.keyExchange).toBe("unknown");
+  });
 });

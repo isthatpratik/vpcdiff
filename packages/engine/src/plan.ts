@@ -350,3 +350,6 @@ export function resolveRef(snap: Snapshot, r: Resource, attr: string, targetType
   if (!refs.length) return { kind: "unknown", reason: `${r.address}: ${attr} is not set` };
   return { kind: "unknown", reason: `${r.address}: ${attr} refers to ${refs.length} resources` };
 }
+
+/** True when the attribute is empty, or unknown and not set in the configuration. */
+export const isNull = (r: Resource, attr: string): boolean => (isUnknown(r, [attr]) ? !r.configured.has(attr) : r.values[attr] === null || r.values[attr] === undefined || r.values[attr] === "");

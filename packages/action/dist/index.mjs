@@ -1187,6 +1187,7 @@ function resolveRef(snap, r, attr, targetType) {
   if (!refs.length) return { kind: "unknown", reason: `${r.address}: ${attr} is not set` };
   return { kind: "unknown", reason: `${r.address}: ${attr} refers to ${refs.length} resources` };
 }
+var isNull = (r, attr) => isUnknown(r, [attr]) ? !r.configured.has(attr) : r.values[attr] === null || r.values[attr] === void 0 || r.values[attr] === "";
 
 // ../engine/src/model.ts
 var IPV6_ALL = [[0n, IPV6_MAX]];
@@ -1231,7 +1232,6 @@ var typeOf = (address) => address.replace(/\[[^\]]*\]/g, "").split(".").at(-2) ?
 var str = (v) => typeof v === "string" && v !== "" ? v : void 0;
 var num = (v) => typeof v === "number" ? v : typeof v === "string" && /^-?\d+$/.test(v) ? Number(v) : void 0;
 var arr = (v) => Array.isArray(v) ? v : [];
-var isNull = (r, attr) => isUnknown(r, [attr]) ? !r.configured.has(attr) : r.values[attr] === null || r.values[attr] === void 0 || r.values[attr] === "";
 function normalizeProtocol(p) {
   const s = String(p).toLowerCase();
   if (s === "-1" || s === "all") return "all";
@@ -3312,26 +3312,36 @@ function azureCuts(vm) {
 var ALB_DOC = "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/describe-ssl-policies.html";
 var NLB_DOC = "https://docs.aws.amazon.com/elasticloadbalancing/latest/network/describe-ssl-policies.html";
 var API_DEFAULT_POLICY = "ELBSecurityPolicy-2016-08";
-var LISTENER_TYPES = /* @__PURE__ */ new Set(["aws_lb_listener", "aws_alb_listener"]);
-var LB_TYPES = /* @__PURE__ */ new Set(["aws_lb", "aws_alb"]);
+var LISTENER_TYPE = "aws_lb_listener";
+var LB_TYPE = "aws_lb";
 function listenersOf(s, lb) {
-  const arn = typeof lb.values.arn === "string" ? lb.values.arn : typeof lb.values.id === "string" ? lb.values.id : void 0;
   const out = [];
   for (const r of s.resources.values()) {
-    if (!LISTENER_TYPES.has(r.type)) continue;
-    const ref = r.refs.load_balancer_arn ?? [];
-    if (ref.includes(lb.address) || arn !== void 0 && r.values.load_balancer_arn === arn) out.push(r);
+    if (r.type !== LISTENER_TYPE) continue;
+    if (isNull(r, "load_balancer_arn")) continue;
+    const ref = resolveRef(s, r, "load_balancer_arn", LB_TYPE);
+    if (ref.kind === "external") continue;
+    if (ref.kind === "unknown") return { unknown: `${r.address}: the load balancer of this listener is unknown until apply` };
+    if (ref.address === lb.address) out.push(r);
   }
-  return out.toSorted((a, b) => cmp(a.address, b.address));
+  return { listeners: out.toSorted((a, b) => cmp(a.address, b.address)) };
 }
 var protocolsOf = (proto) => proto === "UDP" ? ["udp"] : proto === "TCP_UDP" ? ["tcp", "udp"] : ["tcp"];
+var unknownTransport = (reason, doc) => ({ listener: "", protocol: "", policy: "", keyExchange: "unknown", reason, doc });
 function transportOn(s, target, protocol, ports) {
   const lb = s.resources.get(target);
-  if (!lb || !LB_TYPES.has(lb.type) || !/^\d+$/.test(ports)) return void 0;
-  const port = Number(ports);
+  if (!lb || lb.type !== LB_TYPE) return void 0;
   const doc = lb.values.load_balancer_type === "network" ? NLB_DOC : ALB_DOC;
-  for (const l of listenersOf(s, lb)) {
-    if (isUnknown(l, ["port"]) || isUnknown(l, ["protocol"]) || Number(l.values.port) !== port) continue;
+  const linked = listenersOf(s, lb);
+  if ("unknown" in linked) return unknownTransport(linked.unknown, doc);
+  if (!linked.listeners.length) return void 0;
+  if (!/^\d+$/.test(ports)) return unknownTransport(`the path covers ports ${ports}, not one listener port`, doc);
+  const port = Number(ports);
+  for (const l of linked.listeners) {
+    if (isUnknown(l, ["port"]) || isUnknown(l, ["protocol"])) return unknownTransport(`${l.address}: port or protocol is unknown until apply`, doc);
+  }
+  for (const l of linked.listeners) {
+    if (Number(l.values.port) !== port) continue;
     const proto = String(l.values.protocol ?? "").toUpperCase();
     if (!protocolsOf(proto).includes(protocol)) continue;
     const base = { listener: l.address, protocol: proto, doc };
@@ -3503,7 +3513,15 @@ function analyze(plan, limits = {}) {
   }
 }
 var MAX_VARIANTS = 8;
-var signature = (r) => JSON.stringify(r.paths.map(({ before, after, ...path }) => ({ ...path, before: { verdict: before.verdict, sources: before.sources }, after: { verdict: after.verdict, sources: after.sources } })));
+var signature = (r) => JSON.stringify(
+  r.paths.map(({ before, after, transport, ...path }) => ({
+    ...path,
+    before: { verdict: before.verdict, sources: before.sources },
+    after: { verdict: after.verdict, sources: after.sources },
+    // Transport reasons name the listener that was tried; compare only what it decides.
+    transport: [transport?.before, transport?.after].map((t) => t ? [t.keyExchange, t.protocol, t.policy] : null)
+  }))
+);
 function analyzePlan(plan, budget) {
   const base = run(plan, budget, /* @__PURE__ */ new Map());
   if (!base.ambiguous.size || base.result.summary.unknown === 0) return base.result;
