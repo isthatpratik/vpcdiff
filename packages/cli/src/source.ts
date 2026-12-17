@@ -4,12 +4,14 @@
 // A resource in a registry or Git module has no local file and gets no location.
 // https://developer.hashicorp.com/terraform/internals/json-format#configuration-representation
 
-import { isAbsolute, join, relative, sep } from "node:path";
+import { basename, isAbsolute, join, relative, sep } from "node:path";
 
 export interface SourceFs {
   readFile: (path: string) => string;
   /** File names in a directory; throws when it does not exist. */
   readDir: (path: string) => string[];
+  /** The path with symlinks resolved; throws when it does not exist. */
+  realPath: (path: string) => string;
 }
 
 export interface SourceLocation {
@@ -26,6 +28,7 @@ const ADDRESS = /^((?:module\.[A-Za-z0-9_-]+(?:\[[^\]]*\])?\.)*)([a-z][a-z0-9_]*
 /** Limits that keep a hostile plan or a large repository from slowing the CLI down. */
 const MAX_FILES_PER_DIR = 500;
 const MAX_FILE_CHARS = 2 * 1024 * 1024;
+const MAX_FILES_TOTAL = 2000;
 
 /**
  * Returns a lookup from resource address to source location. `plan` is the parsed plan JSON;
@@ -36,6 +39,13 @@ export function sourceLocator(plan: unknown, where: { root: string; dir: string 
   const { root } = where;
   const config = (plan as { configuration?: { root_module?: { module_calls?: Calls } } } | null)?.configuration?.root_module;
   const dirs = new Map<string, Map<string, SourceLocation>>();
+  let realRoot: string | undefined;
+  try {
+    realRoot = fs.realPath(root);
+  } catch {
+    realRoot = undefined;
+  }
+  let budget = MAX_FILES_TOTAL;
 
   function indexDir(dir: string): Map<string, SourceLocation> {
     const cached = dirs.get(dir);
@@ -49,8 +59,11 @@ export function sourceLocator(plan: unknown, where: { root: string; dir: string 
       return index;
     }
     for (const name of names) {
+      if (budget-- <= 0 || realRoot === undefined) break;
       let text: string;
       try {
+        // A symlink may point outside the repository: read only what resolves inside it.
+        if (outside(realRoot, fs.realPath(join(dir, name)))) continue;
         text = fs.readFile(join(dir, name));
       } catch {
         continue;
@@ -89,4 +102,9 @@ export function sourceLocator(plan: unknown, where: { root: string; dir: string 
 function outside(root: string, dir: string): boolean {
   const rel = relative(root, dir);
   return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+
+/** `file` relative to `root` with forward slashes; just the file name when it is outside. */
+export function repoPath(root: string, file: string): string {
+  return outside(root, file) || relative(root, file) === "" ? basename(file) : relative(root, file).split(sep).join("/");
 }

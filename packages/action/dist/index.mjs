@@ -1,5 +1,8 @@
 // src/index.ts
-import { appendFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+
+// src/main.ts
+import { resolve } from "node:path";
 
 // ../engine/src/intervals.ts
 var EMPTY = [];
@@ -3942,9 +3945,6 @@ function htmlText(value) {
   return value.replace(/[\r\n]+/g, " ").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replace(/@/g, "@\u200B").replace(/\b(https?|ftp):\/\//gi, "$1:\u200B//").replace(/\bwww\./gi, "www\u200B.");
 }
 
-// src/main.ts
-import { relative as relative2, resolve, sep as sep2 } from "node:path";
-
 // ../cli/src/render.ts
 var ORDER = ["added", "removed", "changed", "unknown", "unchanged"];
 var ICON = { added: "\u{1F534}", removed: "\u{1F7E2}", changed: "\u{1F7E0}", unknown: "\u26AA", unchanged: "\xB7" };
@@ -4032,13 +4032,14 @@ function ruleFor(path, failsAdded) {
   if (path.change !== "unchanged") return "VPCD004";
   return void 0;
 }
+var uriOf = (path) => path.split("/").map(encodeURIComponent).join("/");
 function renderSarif(result, opts) {
   const failsAdded = new Set(failingPaths(result, "added").map((p) => p.id));
   const results = [];
   const location = (address) => {
     const at = opts.locate?.(address);
     return {
-      physicalLocation: { artifactLocation: { uri: at?.file ?? opts.planUri }, region: { startLine: at?.line ?? 1 } },
+      physicalLocation: { artifactLocation: { uri: uriOf(at?.file ?? opts.planUri) }, region: { startLine: at?.line ?? 1 } },
       logicalLocations: [{ fullyQualifiedName: address, kind: "resource" }]
     };
   };
@@ -4095,14 +4096,22 @@ function renderSarif(result, opts) {
 }
 
 // ../cli/src/source.ts
-import { isAbsolute, join, relative, sep } from "node:path";
+import { basename, isAbsolute, join, relative, sep } from "node:path";
 var ADDRESS2 = /^((?:module\.[A-Za-z0-9_-]+(?:\[[^\]]*\])?\.)*)([a-z][a-z0-9_]*)\.([A-Za-z0-9_-]+)(?:\[[^\]]*\])?$/;
 var MAX_FILES_PER_DIR = 500;
 var MAX_FILE_CHARS = 2 * 1024 * 1024;
+var MAX_FILES_TOTAL = 2e3;
 function sourceLocator(plan, where, fs) {
   const { root } = where;
   const config = plan?.configuration?.root_module;
   const dirs = /* @__PURE__ */ new Map();
+  let realRoot;
+  try {
+    realRoot = fs.realPath(root);
+  } catch {
+    realRoot = void 0;
+  }
+  let budget = MAX_FILES_TOTAL;
   function indexDir(dir) {
     const cached = dirs.get(dir);
     if (cached) return cached;
@@ -4115,8 +4124,10 @@ function sourceLocator(plan, where, fs) {
       return index;
     }
     for (const name of names) {
+      if (budget-- <= 0 || realRoot === void 0) break;
       let text;
       try {
+        if (outside(realRoot, fs.realPath(join(dir, name)))) continue;
         text = fs.readFile(join(dir, name));
       } catch {
         continue;
@@ -4151,6 +4162,9 @@ function sourceLocator(plan, where, fs) {
 function outside(root, dir) {
   const rel = relative(root, dir);
   return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+function repoPath(root, file) {
+  return outside(root, file) || relative(root, file) === "" ? basename(file) : relative(root, file).split(sep).join("/");
 }
 
 // src/main.ts
@@ -4246,7 +4260,7 @@ async function run2(env) {
   if (sarifPath) {
     const root = env.cwd;
     const locate = sourceLocator(planJson, { root, dir: resolve(root, input(env, "source-dir", ".")) }, env);
-    env.writeFile(resolve(root, sarifPath), renderSarif(result, { version: ENGINE_VERSION, planUri: relative2(root, resolve(root, planPath)).split(sep2).join("/"), locate }));
+    env.writeFile(resolve(root, sarifPath), renderSarif(result, { version: ENGINE_VERSION, planUri: repoPath(root, resolve(root, planPath)), locate }));
     env.log(`vpcdiff: wrote SARIF to ${sarifPath}.`);
   }
   if (input(env, "comment", "true") === "true") {
@@ -4278,6 +4292,7 @@ process.exitCode = await run2({
   appendFile: (p, t) => appendFileSync(p, t),
   writeFile: (p, t) => writeFileSync(p, t),
   readDir: (d) => readdirSync(d),
+  realPath: (p) => realpathSync(p),
   cwd: process.cwd(),
   fetch: globalThis.fetch,
   log: (line) => process.stdout.write(`${line}

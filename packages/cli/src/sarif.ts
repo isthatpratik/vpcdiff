@@ -42,6 +42,9 @@ function ruleFor(path: Path, failsAdded: Set<string>): string | undefined {
   return undefined;
 }
 
+/** A relative URI reference: each path segment percent-encoded ("my plan.json" to "my%20plan.json"). */
+export const uriOf = (path: string) => path.split("/").map(encodeURIComponent).join("/");
+
 export interface SarifOptions {
   version: string;
   /** Where results without a source location point: the plan file, relative to the repository root. */
@@ -56,7 +59,7 @@ export function renderSarif(result: Result, opts: SarifOptions): string {
   const location = (address: string) => {
     const at = opts.locate?.(address);
     return {
-      physicalLocation: { artifactLocation: { uri: at?.file ?? opts.planUri }, region: { startLine: at?.line ?? 1 } },
+      physicalLocation: { artifactLocation: { uri: uriOf(at?.file ?? opts.planUri) }, region: { startLine: at?.line ?? 1 } },
       logicalLocations: [{ fullyQualifiedName: address, kind: "resource" }],
     };
   };

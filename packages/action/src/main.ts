@@ -1,10 +1,9 @@
-import { analyze, MAX_PLAN_CHARS, PlanError, type Result } from "@vpcdiff/engine";
+import { resolve } from "node:path";
+import { analyze, ENGINE_VERSION, MAX_PLAN_CHARS, PlanError, type Result } from "@vpcdiff/engine";
 import { withoutControls } from "@vpcdiff/engine/explain";
-import { relative, resolve, sep } from "node:path";
-import { ENGINE_VERSION } from "@vpcdiff/engine";
 import { exitCode, renderMarkdown, type FailOn } from "vpcdiff/render";
 import { renderSarif } from "vpcdiff/sarif";
-import { sourceLocator } from "vpcdiff/source";
+import { repoPath, sourceLocator } from "vpcdiff/source";
 
 /** Hidden marker that identifies the comment this action owns. */
 export const MARKER = "<!-- vpcdiff-action -->";
@@ -16,6 +15,8 @@ export interface Env {
   appendFile: (path: string, text: string) => void;
   writeFile: (path: string, text: string) => void;
   readDir: (path: string) => string[];
+  realPath: (path: string) => string;
+  /** The workspace root, where the repository is checked out. */
   cwd: string;
   fetch: typeof fetch;
   log: (line: string) => void;
@@ -126,7 +127,7 @@ export async function run(env: Env): Promise<number> {
   if (sarifPath) {
     const root = env.cwd;
     const locate = sourceLocator(planJson, { root, dir: resolve(root, input(env, "source-dir", ".")) }, env);
-    env.writeFile(resolve(root, sarifPath), renderSarif(result, { version: ENGINE_VERSION, planUri: relative(root, resolve(root, planPath)).split(sep).join("/"), locate }));
+    env.writeFile(resolve(root, sarifPath), renderSarif(result, { version: ENGINE_VERSION, planUri: repoPath(root, resolve(root, planPath)), locate }));
     env.log(`vpcdiff: wrote SARIF to ${sarifPath}.`);
   }
   if (input(env, "comment", "true") === "true") {

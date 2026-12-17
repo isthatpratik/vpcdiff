@@ -33,6 +33,7 @@ function env(vars: Record<string, string>, files: Record<string, string>, respon
       if (!names.length) throw new Error(`ENOENT: ${d}`);
       return names;
     },
+    realPath: (p) => p,
     cwd: "/ws",
     fetch: (async (url: string, init?: RequestInit) => {
       calls.push({ url, method: init?.method ?? "GET", ...(typeof init?.body === "string" ? { body: init.body } : {}) });

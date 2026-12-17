@@ -1,12 +1,12 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { relative, resolve, sep } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { analyze, ENGINE_VERSION, MAX_PLAN_CHARS, PlanError, toJson } from "@vpcdiff/engine";
 import { withoutControls } from "@vpcdiff/engine/explain";
 import { renderPretty, type Colors } from "./pretty.ts";
 import { exitCode, renderMarkdown, renderText, type FailOn } from "./render.ts";
 import { renderSarif } from "./sarif.ts";
-import { sourceLocator } from "./source.ts";
+import { repoPath, sourceLocator } from "./source.ts";
 
 const USAGE = `Usage: vpcdiff [options] <plan.json | ->
        vpcdiff            (in a terminal: find a plan here and walk through it)
@@ -108,14 +108,23 @@ export function run(argv: string[], io: Io): number {
   // Text and Markdown show plan strings; JSON escapes control characters by itself.
   const shown = withoutControls(result);
   if (format === "sarif") {
-    const root = process.cwd();
-    const locate = sourceLocator(planJson, { root, dir: resolve(root, values["source-dir"]) }, { readFile: (p) => readFileSync(p, "utf8"), readDir: (d) => readdirSync(d) });
-    const planUri = source === "-" ? "plan.json" : relative(root, resolve(source)).split(sep).join("/");
+    // Code scanning resolves locations against the repository root, not the working directory.
+    const root = repoRoot(process.cwd());
+    const locate = sourceLocator(planJson, { root, dir: resolve(values["source-dir"]) }, { readFile: (p) => readFileSync(p, "utf8"), readDir: (d) => readdirSync(d), realPath: (p) => realpathSync(p) });
+    const planUri = source === "-" ? "plan.json" : repoPath(root, resolve(source));
     io.out(renderSarif(shown, { version: ENGINE_VERSION, planUri, locate }));
     return exitCode(result, failOn);
   }
   io.out(format === "json" ? toJson(result) : format === "markdown" ? renderMarkdown(shown, opts) : io.pretty ? renderPretty(io.pretty, shown, { ...opts, name }) : renderText(shown, opts));
   return exitCode(result, failOn);
+}
+
+/** The nearest directory at or above `start` that holds `.git`, else `start`. */
+function repoRoot(start: string): string {
+  for (let dir = start; ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".git"))) return dir;
+    if (dirname(dir) === dir) return start;
+  }
 }
 
 function usage(io: { err: (s: string) => void }, message: string): number {

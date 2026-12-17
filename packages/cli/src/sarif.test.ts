@@ -1,9 +1,9 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { analyze, ENGINE_VERSION } from "@vpcdiff/engine";
 import { describe, expect, it } from "vitest";
 import { network, plan, sgRule } from "../../engine/src/testkit.ts";
-import { RULES, renderSarif } from "./sarif.ts";
+import { RULES, renderSarif, uriOf } from "./sarif.ts";
 import { sourceLocator } from "./source.ts";
 
 const ROOT = join(import.meta.dirname, "../../..");
@@ -31,7 +31,11 @@ const first = <T>(list: T[]): T => {
   return item;
 };
 
-const fs = { readFile: (p: string) => readFileSync(p, "utf8"), readDir: (d: string) => readdirSync(d) };
+// One port-22 rule that changes its source, so the result has one changed path.
+const widen = (from: string, to: string) =>
+  analyze(plan(network({ sg: { type: "aws_security_group", name: "app", before: { id: "sg-1", ingress: [sgRule(22, 22, [from])] }, after: { id: "sg-1", ingress: [sgRule(22, 22, [to])] } } })));
+
+const fs = { readFile: (p: string) => readFileSync(p, "utf8"), readDir: (d: string) => readdirSync(d), realPath: (p: string) => realpathSync(p) };
 
 function sarifFor(name: string) {
   const planJson = JSON.parse(readFileSync(join(ROOT, "fixtures", name, "plan.json"), "utf8")) as unknown;
@@ -41,6 +45,12 @@ function sarifFor(name: string) {
 }
 
 describe("SARIF output", () => {
+  it("percent-encodes each path segment of a location", () => {
+    expect(uriOf("infra/my plan#1.json")).toBe("infra/my%20plan%231.json");
+    const r = widen("203.0.113.5/32", "0.0.0.0/0");
+    expect(first(first(runOf(renderSarif(r, { version: "x", planUri: "a b/p%.json" })).results).locations).physicalLocation.artifactLocation.uri).toBe("a%20b/p%25.json");
+  });
+
   it("reports a new internet exposure as an error at the rule that opens it", () => {
     const { sarif, run } = sarifFor("sg-5432-opened");
     expect(sarif.version).toBe("2.1.0");
@@ -64,16 +74,15 @@ describe("SARIF output", () => {
   });
 
   it("reports a widened exposure as VPCD002 and a narrowed one as VPCD004", () => {
-    const widen = (from: string, to: string) =>
-      analyze(plan(network({ sg: { type: "aws_security_group", name: "app", before: { id: "sg-1", ingress: [sgRule(22, 22, [from])] }, after: { id: "sg-1", ingress: [sgRule(22, 22, [to])] } } })));
     const ids = (r: ReturnType<typeof widen>) => runOf(renderSarif(r, { version: "x", planUri: "plan.json" })).results.map((x) => x.ruleId);
     expect(ids(widen("203.0.113.5/32", "0.0.0.0/0"))).toEqual(["VPCD002"]);
     expect(ids(widen("0.0.0.0/0", "203.0.113.5/32"))).toEqual(["VPCD004"]);
   });
 
   it("points at the plan file when there is no source file", () => {
-    const r = analyze(plan(network({ sg: { type: "aws_security_group", name: "app", after: { id: "sg-1", ingress: [sgRule(22, 22, ["0.0.0.0/0"])] } } })));
-    for (const res of runOf(renderSarif(r, { version: "x", planUri: "plan.json" })).results) expect(first(res.locations).physicalLocation).toEqual({ artifactLocation: { uri: "plan.json" }, region: { startLine: 1 } });
+    const results = runOf(renderSarif(widen("203.0.113.5/32", "0.0.0.0/0"), { version: "x", planUri: "plan.json" })).results;
+    expect(results).toHaveLength(1);
+    for (const res of results) expect(first(res.locations).physicalLocation).toEqual({ artifactLocation: { uri: "plan.json" }, region: { startLine: 1 } });
   });
 
   it("gives the same bytes for the same input, and has no results when nothing changes", () => {
