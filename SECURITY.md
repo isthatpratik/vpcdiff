@@ -76,7 +76,7 @@ npm audit signatures
 Check that the Action bundle behind a tag was built by this repository's release workflow:
 
 ```sh
-git clone --depth 1 --branch v0.4.0 https://github.com/isthatpratik/vpcdiff
+git clone --depth 1 --branch v0.5.0 https://github.com/isthatpratik/vpcdiff
 gh attestation verify vpcdiff/packages/action/dist/index.mjs -R isthatpratik/vpcdiff
 ```
 
