@@ -1,0 +1,117 @@
+// SARIF 2.1.0 output, for GitHub code scanning and other tools that read static analysis
+// results. Spec: https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html
+// GitHub's subset: https://docs.github.com/code-security/code-scanning/integrating-with-code-scanning/sarif-support-for-code-scanning
+
+import type { Path, Result } from "@vpcdiff/engine";
+import { fromText, portLabel, verdictOf } from "@vpcdiff/engine/explain";
+import { failingPaths, outcomeLine, visiblePaths } from "./render.ts";
+import type { SourceLocation } from "./source.ts";
+
+type Level = "error" | "warning" | "note";
+
+interface Rule {
+  id: string;
+  name: string;
+  short: string;
+  full: string;
+  level: Level;
+  /** GitHub shows 9.0 and up as critical, 7.0 high, 4.0 medium, below that low. */
+  severity?: string;
+  tags: string[];
+}
+
+const HELP = "https://github.com/isthatpratik/vpcdiff#readme";
+
+export const RULES: Rule[] = [
+  { id: "VPCD001", name: "InternetExposureAdded", short: "The plan opens a path from the internet", full: "After this plan, traffic from the internet can reach a resource on this port. Before the plan it could not.", level: "error", severity: "8.0", tags: ["security", "network"] },
+  { id: "VPCD002", name: "InternetExposureWidened", short: "The plan widens a path from the internet", full: "The path from the internet was open before and after the plan, but after it more addresses can use it, or new sources cannot be decided.", level: "error", severity: "7.0", tags: ["security", "network"] },
+  { id: "VPCD003", name: "PathUndecided", short: "vpcdiff cannot decide this path", full: "A value the path depends on is known only at apply time, or a resource is not modeled. Review the path by hand.", level: "warning", severity: "5.0", tags: ["security", "network"] },
+  { id: "VPCD004", name: "PathChanged", short: "The plan changes a network path", full: "The plan opens or cuts a path inside the network, or changes which sources reach it. Often intended; check that it is.", level: "warning", severity: "3.0", tags: ["security", "network"] },
+  { id: "VPCD005", name: "InternetExposureRemoved", short: "The plan closes a path from the internet", full: "After this plan, traffic from the internet no longer reaches this resource on this port. Check that no client still needs it.", level: "note", tags: ["network"] },
+  { id: "VPCD006", name: "OutageRisk", short: "Traffic on this path can drop during apply", full: "The plan replaces a resource on an open path by deleting it before it creates the new one. Consider create_before_destroy.", level: "warning", tags: ["reliability", "network"] },
+];
+const RULE_INDEX = new Map(RULES.map((r, i) => [r.id, i]));
+
+function ruleFor(path: Path, failsAdded: Set<string>): string | undefined {
+  const internet = path.from === "internet";
+  if (path.change === "unknown") return "VPCD003";
+  if (internet && path.change === "added") return "VPCD001";
+  if (internet && path.change === "changed" && failsAdded.has(path.id)) return "VPCD002";
+  if (internet && path.change === "removed") return "VPCD005";
+  if (path.change !== "unchanged") return "VPCD004";
+  return undefined;
+}
+
+/** A relative URI reference: each path segment percent-encoded ("my plan.json" to "my%20plan.json"). */
+export const uriOf = (path: string) => path.split("/").map(encodeURIComponent).join("/");
+
+export interface SarifOptions {
+  version: string;
+  /** Where results without a source location point: the plan file, relative to the repository root. */
+  planUri: string;
+  locate?: (address: string) => SourceLocation | undefined;
+}
+
+/** SARIF for the changed paths in a result. Same input, same bytes. */
+export function renderSarif(result: Result, opts: SarifOptions): string {
+  const failsAdded = new Set(failingPaths(result, "added").map((p) => p.id));
+  const results: object[] = [];
+  const location = (address: string) => {
+    const at = opts.locate?.(address);
+    return {
+      physicalLocation: { artifactLocation: { uri: uriOf(at?.file ?? opts.planUri) }, region: { startLine: at?.line ?? 1 } },
+      logicalLocations: [{ fullyQualifiedName: address, kind: "resource" }],
+    };
+  };
+  for (const path of visiblePaths(result, { all: false })) {
+    const v = verdictOf(path);
+    const where = `${fromText(path)} → ${path.to} ${portLabel(path)}`;
+    // The resource whose rule decides the change, else the target.
+    const primary = v.cause?.resource && opts.locate?.(v.cause.resource) ? v.cause.resource : path.to;
+    const related = primary === path.to ? [] : [{ id: 1, ...location(path.to), message: { text: `target: ${path.to}` } }];
+    const add = (ruleId: string, text: string) =>
+      results.push({
+        ruleId,
+        ruleIndex: RULE_INDEX.get(ruleId),
+        level: RULES[RULE_INDEX.get(ruleId) ?? 0]?.level,
+        message: { text },
+        locations: [location(primary)],
+        ...(related.length ? { relatedLocations: related } : {}),
+        partialFingerprints: { "vpcdiffPath/v1": `${ruleId}:${path.id}` },
+      });
+    const rule = ruleFor(path, failsAdded);
+    if (rule) {
+      const parts = [`${v.title}: ${where}.`, v.body, `Before: ${outcomeLine(path.before, path.provider)}.`, `After: ${outcomeLine(path.after, path.provider)}.`];
+      if (v.cause) parts.push(`Deciding rule (${v.cause.hop}): ${v.cause.resource}: ${v.cause.rule}.`);
+      if (v.action) parts.push(v.action);
+      add(rule, parts.join(" "));
+    }
+    if (path.outageRisk?.length) add("VPCD006", `Outage risk: ${where}. The plan replaces ${path.outageRisk.join(", ")} by deleting before creating.`);
+  }
+  const sarif = {
+    $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+    version: "2.1.0",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "vpcdiff",
+            version: opts.version,
+            informationUri: HELP,
+            rules: RULES.map((r) => ({
+              id: r.id,
+              name: r.name,
+              shortDescription: { text: r.short },
+              fullDescription: { text: r.full },
+              helpUri: HELP,
+              defaultConfiguration: { level: r.level },
+              properties: { tags: r.tags, ...(r.severity ? { "security-severity": r.severity } : {}) },
+            })),
+          },
+        },
+        results,
+      },
+    ],
+  };
+  return `${JSON.stringify(sarif, null, 2)}\n`;
+}

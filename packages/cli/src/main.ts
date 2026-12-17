@@ -1,9 +1,12 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { analyze, ENGINE_VERSION, MAX_PLAN_CHARS, PlanError, toJson } from "@vpcdiff/engine";
 import { withoutControls } from "@vpcdiff/engine/explain";
 import { renderPretty, type Colors } from "./pretty.ts";
 import { exitCode, renderMarkdown, renderText, type FailOn } from "./render.ts";
+import { renderSarif } from "./sarif.ts";
+import { repoPath, sourceLocator } from "./source.ts";
 
 const USAGE = `Usage: vpcdiff [options] <plan.json | ->
        vpcdiff            (in a terminal: find a plan here and walk through it)
@@ -15,7 +18,10 @@ Make the input with:
   terraform plan -out=tfplan && terraform show -json tfplan > plan.json
 
 Options:
-  -f, --format <text|json|markdown>       Output format (default: text)
+  -f, --format <text|json|markdown|sarif> Output format (default: text). sarif is
+                                          for GitHub code scanning
+      --source-dir <dir>                  Where Terraform ran, to point SARIF
+                                          results at resource blocks (default: .)
   -a, --all                               Also show unchanged paths
       --fail-on <added|changed|unknown|never>
                                           Fail when the plan has paths of this
@@ -33,7 +39,7 @@ Exit codes: 0 no failing paths, 1 failing paths, 2 usage or input error,
 3 the only failing paths are ones the engine cannot decide (review by hand).
 `;
 
-const FORMATS = ["text", "json", "markdown"] as const;
+const FORMATS = ["text", "json", "markdown", "sarif"] as const;
 const FAIL_ON: FailOn[] = ["added", "changed", "unknown", "never"];
 
 export type Io = {
@@ -54,6 +60,7 @@ export function run(argv: string[], io: Io): number {
         format: { type: "string", short: "f", default: "text" },
         all: { type: "boolean", short: "a", default: false },
         "fail-on": { type: "string", default: "added" },
+        "source-dir": { type: "string", default: "." },
         version: { type: "boolean", short: "v", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
@@ -87,8 +94,10 @@ export function run(argv: string[], io: Io): number {
     return 2;
   }
   let result;
+  let planJson: unknown;
   try {
-    result = analyze(JSON.parse(text));
+    planJson = JSON.parse(text);
+    result = analyze(planJson);
   } catch (e) {
     const why = e instanceof SyntaxError ? "the file is not valid JSON" : e instanceof PlanError ? e.message : String(e);
     io.err(`vpcdiff: ${source}: ${why}\n`);
@@ -98,8 +107,24 @@ export function run(argv: string[], io: Io): number {
   const name = source === "-" ? undefined : source;
   // Text and Markdown show plan strings; JSON escapes control characters by itself.
   const shown = withoutControls(result);
+  if (format === "sarif") {
+    // Code scanning resolves locations against the repository root, not the working directory.
+    const root = repoRoot(process.cwd());
+    const locate = sourceLocator(planJson, { root, dir: resolve(values["source-dir"]) }, { readFile: (p) => readFileSync(p, "utf8"), readDir: (d) => readdirSync(d), realPath: (p) => realpathSync(p) });
+    const planUri = source === "-" ? "plan.json" : repoPath(root, resolve(source));
+    io.out(renderSarif(shown, { version: ENGINE_VERSION, planUri, locate }));
+    return exitCode(result, failOn);
+  }
   io.out(format === "json" ? toJson(result) : format === "markdown" ? renderMarkdown(shown, opts) : io.pretty ? renderPretty(io.pretty, shown, { ...opts, name }) : renderText(shown, opts));
   return exitCode(result, failOn);
+}
+
+/** The nearest directory at or above `start` that holds `.git`, else `start`. */
+function repoRoot(start: string): string {
+  for (let dir = start; ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".git"))) return dir;
+    if (dirname(dir) === dir) return start;
+  }
 }
 
 function usage(io: { err: (s: string) => void }, message: string): number {

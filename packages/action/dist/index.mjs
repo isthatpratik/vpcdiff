@@ -1,5 +1,8 @@
 // src/index.ts
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+
+// src/main.ts
+import { resolve } from "node:path";
 
 // ../engine/src/intervals.ts
 var EMPTY = [];
@@ -3314,6 +3317,7 @@ var MAX_SEGMENTS = 1e6;
 var MAX_PAIRS = 25e6;
 var MAX_PLAN_CHARS = 256 * 1024 * 1024;
 var isStackOverflow = (e) => e instanceof RangeError && /call stack/i.test(e.message);
+var ENGINE_VERSION = "0.3.2";
 var PROTOCOLS = ["tcp", "udp"];
 var arr2 = (v) => Array.isArray(v) ? v : [];
 var MODELED = /* @__PURE__ */ new Set([
@@ -3706,7 +3710,227 @@ function sourcesWiden(before, after, family) {
   return !isEmpty(subtract(a, b));
 }
 
+// ../engine/src/lanes.ts
+var COLUMNS = [
+  { key: "source", label: "Internet" },
+  { key: "public-ip", label: "Public IP" },
+  { key: "internet-gateway", label: "Internet gateway" },
+  { key: "nacl-inbound", label: "NACL inbound" },
+  { key: "security-group", label: "Security groups" },
+  { key: "target", label: "Target" },
+  { key: "nacl-outbound", label: "NACL outbound" },
+  { key: "route", label: "Return route" }
+];
+var INTERNAL_COLUMNS = [
+  { key: "source", label: "Source" },
+  { key: "source-security-group", label: "Source SG out" },
+  { key: "source-route", label: "Route" },
+  { key: "source-nacl-outbound", label: "Source NACL out" },
+  { key: "target-nacl-inbound", label: "Target NACL in" },
+  { key: "security-group", label: "Target SG in" },
+  { key: "target", label: "Target" },
+  { key: "target-nacl-outbound", label: "Target NACL out" },
+  { key: "source-nacl-inbound", label: "Source NACL in" },
+  { key: "target-route", label: "Return route" }
+];
+var GCP_COLUMNS = [
+  { key: "source", label: "Internet" },
+  { key: "public-ip", label: "External IP" },
+  { key: "firewall", label: "Firewall rules" },
+  { key: "target", label: "Target" },
+  { key: "route", label: "Return route" }
+];
+var GCP_SQL_COLUMNS = [
+  { key: "source", label: "Internet" },
+  { key: "public-ip", label: "Public IP" },
+  { key: "firewall", label: "Authorized networks" },
+  { key: "target", label: "Target" }
+];
+var AZURE_COLUMNS = [
+  { key: "source", label: "Internet" },
+  { key: "public-ip", label: "Public IP" },
+  { key: "nsg", label: "NSGs (subnet, NIC)" },
+  { key: "target", label: "Target" },
+  { key: "route", label: "Return route" }
+];
+var isInternet = (path) => path.from === "internet";
+var columnsOf = (path) => path.provider === "gcp" ? path.toType === "google_sql_database_instance" ? GCP_SQL_COLUMNS : GCP_COLUMNS : path.provider === "azure" ? AZURE_COLUMNS : isInternet(path) ? COLUMNS : INTERNAL_COLUMNS;
+function laneOf(outcome, path) {
+  const COLUMNS2 = columnsOf(path);
+  if (outcome.verdict === "absent") {
+    return { outcome, cells: COLUMNS2.map((c) => ({ state: "absent", resource: c.key === "target" ? path.to : "", rule: "Not in the plan on this side: the plan creates or destroys this resource." })) };
+  }
+  const cells = COLUMNS2.map((col) => {
+    if (col.key === "source") return { state: "allow", resource: path.from, rule: sourcesText(outcome.sources, path.family, path.provider) };
+    if (col.key === "target") {
+      return outcome.verdict === "allowed" ? { state: "allow", resource: path.to, rule: `Reachable on ${path.protocol}/${path.ports}` } : { state: "not-reached", resource: path.to, rule: outcome.reason };
+    }
+    const hop = outcome.hops.find((h) => h.hop === col.key);
+    return hop ? { state: hop.decision, resource: hop.resource, rule: hop.rule, doc: hop.doc } : { state: "not-reached", resource: "", rule: "Not checked: an earlier hop already decided the path." };
+  });
+  return { outcome, cells };
+}
+function lanesOf(path) {
+  const COLUMNS2 = columnsOf(path);
+  const before = laneOf(path.before, path);
+  const after = laneOf(path.after, path);
+  const oneSideAbsent = path.before.verdict === "absent" || path.after.verdict === "absent";
+  const changed = COLUMNS2.map((c, i) => {
+    if (c.key === "source" || oneSideAbsent) return false;
+    const b = before.cells[i];
+    const a = after.cells[i];
+    return b?.state !== a?.state || b?.resource !== a?.resource || b?.rule !== a?.rule;
+  });
+  const firstChanged = changed.indexOf(true);
+  const reached = (lane) => lane.cells.reduce((last, c, i) => c.state !== "not-reached" && c.state !== "absent" ? i : last, 0);
+  const sg = COLUMNS2.findIndex((c) => c.key === "security-group" || c.key === "firewall" || c.key === "nsg");
+  const risky = path.outageRisk ? after.cells.findIndex((c) => (path.outageRisk ?? []).some((r) => c.resource.split(", ").includes(r) || c.rule.includes(r))) : -1;
+  const focus = oneSideAbsent ? sg : firstChanged >= 0 ? firstChanged : risky >= 0 ? risky : Math.max(reached(before), reached(after));
+  return { columns: COLUMNS2, before, after, changed, focus };
+}
+
 // ../engine/src/explain.ts
+var SERVICES = {
+  "20": "FTP data",
+  "21": "FTP",
+  "22": "SSH",
+  "23": "Telnet",
+  "25": "SMTP",
+  "53": "DNS",
+  "80": "HTTP",
+  "110": "POP3",
+  "143": "IMAP",
+  "443": "HTTPS",
+  "445": "SMB",
+  "1433": "SQL Server",
+  "1521": "Oracle",
+  "2049": "NFS",
+  "2379": "etcd",
+  "3306": "MySQL",
+  "3389": "RDP",
+  "5432": "PostgreSQL",
+  "5601": "Kibana",
+  "5672": "AMQP",
+  "6379": "Redis",
+  "6443": "Kubernetes API",
+  "8080": "HTTP alt",
+  "8443": "HTTPS alt",
+  "9200": "Elasticsearch",
+  "11211": "Memcached",
+  "27017": "MongoDB"
+};
+function serviceOf(ports) {
+  return /^\d+$/.test(ports) ? SERVICES[ports] : void 0;
+}
+function portLabel(path) {
+  const svc = serviceOf(path.ports);
+  return `${path.protocol}/${path.ports}${svc ? ` (${svc})` : ""}`;
+}
+function whoText(sources, family, provider) {
+  if (!sources.length) return "nobody";
+  if (sources.length === 1 && sources[0] === "internet") return family === "ipv6" ? "any public IPv6 address" : "any public IPv4 address";
+  const except = family === "ipv6" ? void 0 : exceptOf(sources, provider);
+  return except ? `any public IPv4 address except ${except.join(", ")}` : sources.join(", ");
+}
+function fromText(path) {
+  return isInternet(path) ? "the internet" : path.from;
+}
+function stoppedAt(path, side) {
+  const lanes = lanesOf(path);
+  const i = lanes[side].cells.findIndex((c) => c.state === "deny");
+  return i >= 0 ? `${lanes.columns[i]?.label} hop` : void 0;
+}
+function verdictOf(path) {
+  const v = baseVerdict(path);
+  const doubt = path.change !== "unknown" && path.after.verdict === "allowed" ? path.after.reason : void 0;
+  return doubt ? { ...v, doubt } : v;
+}
+function baseVerdict(path) {
+  const lanes = lanesOf(path);
+  const port = portLabel(path);
+  const firstChanged = lanes.changed.indexOf(true);
+  const causeFrom = (side, i) => {
+    const cell = lanes[side].cells[i];
+    return cell ? { hop: lanes.columns[i]?.label ?? "", resource: cell.resource, rule: cell.rule } : void 0;
+  };
+  const decisive = (side) => {
+    const cells = lanes[side].cells;
+    const deny = cells.findIndex((c) => c.state === "deny");
+    if (deny >= 0) return deny;
+    return lanes.columns.findIndex((c) => c.key === "security-group" || c.key === "firewall" || c.key === "nsg");
+  };
+  const from = fromText(path);
+  if (path.change === "added" && !isInternet(path)) {
+    const cause = causeFrom("after", firstChanged >= 0 ? firstChanged : decisive("after"));
+    return {
+      tone: "warning",
+      title: "Opened inside the VPC",
+      body: `After this plan, the network lets ${path.from} reach ${path.to} on ${port}.`,
+      ...cause ? { cause } : {},
+      action: `Check that ${path.from} should reach ${path.to} on this port.`
+    };
+  }
+  if (path.change === "added") {
+    const i = firstChanged >= 0 ? firstChanged : decisive("after");
+    const cause = causeFrom("after", i);
+    return {
+      tone: "danger",
+      title: path.after.sources.includes("internet") ? "Opened to the internet" : "Opened to some addresses",
+      body: `After this plan, the network lets ${whoText(path.after.sources, path.family, path.provider)} reach ${path.to} on ${port}.`,
+      ...cause ? { cause } : {},
+      action: path.after.sources.includes("internet") ? "If this is not intended, narrow the rule's source to a private range, such as your VPC CIDR." : "Check that these source ranges are the ones you mean to allow."
+    };
+  }
+  if (path.change === "removed") {
+    const i = firstChanged >= 0 ? firstChanged : decisive("before");
+    const cause = causeFrom("after", i);
+    const at2 = stoppedAt(path, "after");
+    const gone = path.after.verdict === "absent" ? `This plan removes ${path.to}, so the path from ${from} on ${port} goes away.` : `After this plan, ${from} can no longer reach ${path.to} on ${port}${at2 ? `: it is blocked at the ${at2}` : ""}.`;
+    if (!isInternet(path)) {
+      return { tone: "warning", title: "Cut inside the VPC", body: gone, ...cause ? { cause } : {}, action: `If ${path.from} still needs ${path.to}, the application can fail after this apply. Check that the cut is intended.` };
+    }
+    return { tone: "success", title: "Closed", body: gone, ...cause ? { cause } : {} };
+  }
+  if (path.change === "changed") {
+    const cause = firstChanged >= 0 ? causeFrom("after", firstChanged) : void 0;
+    return {
+      tone: "warning",
+      title: "Reachable from different sources",
+      body: `${path.to} stays reachable on ${port}. Before: ${whoText(path.before.sources, path.family, path.provider)}. After: ${whoText(path.after.sources, path.family, path.provider)}.`,
+      ...cause ? { cause } : {},
+      action: "Check that the new source ranges are the ones you mean to allow."
+    };
+  }
+  if (path.change === "unknown") {
+    const reason = path.after.reason || path.before.reason;
+    return {
+      tone: "warning",
+      title: "Could not decide",
+      body: `vpcdiff could not decide whether ${from} can reach ${path.to} on ${port}${reason ? `: ${reason}` : "."}`,
+      action: "Check this path by hand. vpcdiff reports unknown instead of guessing."
+    };
+  }
+  if (path.outageRisk?.length) {
+    const res = path.outageRisk.join(", ");
+    return {
+      tone: "warning",
+      title: "Outage risk during the apply",
+      body: `${path.to} stays reachable on ${port}, but the plan replaces ${res} by deleting it before creating the new one. Traffic can drop until the new one exists.`,
+      action: `Add create_before_destroy to ${res}, so the new one exists before the old one is deleted.${path.outageRisk.some((r) => /^(module\.[^.]+\.)*aws_security_group\./.test(r)) ? " If the group has a fixed name, use name_prefix instead, because AWS does not allow two groups with the same name in a VPC." : ""}`,
+      snippet: "lifecycle {\n  create_before_destroy = true\n}"
+    };
+  }
+  if (path.before.verdict === "absent" && path.after.verdict === "blocked") {
+    const at2 = stoppedAt(path, "after");
+    const cause = causeFrom("after", decisive("after"));
+    return { tone: "neutral", title: "New, and not reachable", body: `This plan creates ${path.to}, and ${from} cannot reach it on ${port}${at2 ? `: it is blocked at the ${at2}` : ""}.`, ...cause ? { cause } : {} };
+  }
+  if (path.after.verdict === "allowed") {
+    return { tone: "neutral", title: "No change", body: `${path.to} is reachable on ${port} from ${whoText(path.after.sources, path.family, path.provider)}, before and after this plan.` };
+  }
+  const at = stoppedAt(path, "after");
+  return { tone: "neutral", title: "Stays blocked", body: `${from === "the internet" ? "The internet" : from} cannot reach ${path.to} on ${port}, before or after this plan${at ? `: it is blocked at the ${at}` : ""}.` };
+}
 function mdCode(value) {
   const text = value.replace(/[\r\n]+/g, " ");
   const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((r) => r.length));
@@ -3788,6 +4012,161 @@ function exitCode(result, failOn) {
   return failing.every((p) => p.change === "unknown") ? 3 : 1;
 }
 
+// ../cli/src/sarif.ts
+var HELP = "https://github.com/isthatpratik/vpcdiff#readme";
+var RULES = [
+  { id: "VPCD001", name: "InternetExposureAdded", short: "The plan opens a path from the internet", full: "After this plan, traffic from the internet can reach a resource on this port. Before the plan it could not.", level: "error", severity: "8.0", tags: ["security", "network"] },
+  { id: "VPCD002", name: "InternetExposureWidened", short: "The plan widens a path from the internet", full: "The path from the internet was open before and after the plan, but after it more addresses can use it, or new sources cannot be decided.", level: "error", severity: "7.0", tags: ["security", "network"] },
+  { id: "VPCD003", name: "PathUndecided", short: "vpcdiff cannot decide this path", full: "A value the path depends on is known only at apply time, or a resource is not modeled. Review the path by hand.", level: "warning", severity: "5.0", tags: ["security", "network"] },
+  { id: "VPCD004", name: "PathChanged", short: "The plan changes a network path", full: "The plan opens or cuts a path inside the network, or changes which sources reach it. Often intended; check that it is.", level: "warning", severity: "3.0", tags: ["security", "network"] },
+  { id: "VPCD005", name: "InternetExposureRemoved", short: "The plan closes a path from the internet", full: "After this plan, traffic from the internet no longer reaches this resource on this port. Check that no client still needs it.", level: "note", tags: ["network"] },
+  { id: "VPCD006", name: "OutageRisk", short: "Traffic on this path can drop during apply", full: "The plan replaces a resource on an open path by deleting it before it creates the new one. Consider create_before_destroy.", level: "warning", tags: ["reliability", "network"] }
+];
+var RULE_INDEX = new Map(RULES.map((r, i) => [r.id, i]));
+function ruleFor(path, failsAdded) {
+  const internet = path.from === "internet";
+  if (path.change === "unknown") return "VPCD003";
+  if (internet && path.change === "added") return "VPCD001";
+  if (internet && path.change === "changed" && failsAdded.has(path.id)) return "VPCD002";
+  if (internet && path.change === "removed") return "VPCD005";
+  if (path.change !== "unchanged") return "VPCD004";
+  return void 0;
+}
+var uriOf = (path) => path.split("/").map(encodeURIComponent).join("/");
+function renderSarif(result, opts) {
+  const failsAdded = new Set(failingPaths(result, "added").map((p) => p.id));
+  const results = [];
+  const location = (address) => {
+    const at = opts.locate?.(address);
+    return {
+      physicalLocation: { artifactLocation: { uri: uriOf(at?.file ?? opts.planUri) }, region: { startLine: at?.line ?? 1 } },
+      logicalLocations: [{ fullyQualifiedName: address, kind: "resource" }]
+    };
+  };
+  for (const path of visiblePaths(result, { all: false })) {
+    const v = verdictOf(path);
+    const where = `${fromText(path)} \u2192 ${path.to} ${portLabel(path)}`;
+    const primary = v.cause?.resource && opts.locate?.(v.cause.resource) ? v.cause.resource : path.to;
+    const related = primary === path.to ? [] : [{ id: 1, ...location(path.to), message: { text: `target: ${path.to}` } }];
+    const add = (ruleId, text) => results.push({
+      ruleId,
+      ruleIndex: RULE_INDEX.get(ruleId),
+      level: RULES[RULE_INDEX.get(ruleId) ?? 0]?.level,
+      message: { text },
+      locations: [location(primary)],
+      ...related.length ? { relatedLocations: related } : {},
+      partialFingerprints: { "vpcdiffPath/v1": `${ruleId}:${path.id}` }
+    });
+    const rule = ruleFor(path, failsAdded);
+    if (rule) {
+      const parts = [`${v.title}: ${where}.`, v.body, `Before: ${outcomeLine(path.before, path.provider)}.`, `After: ${outcomeLine(path.after, path.provider)}.`];
+      if (v.cause) parts.push(`Deciding rule (${v.cause.hop}): ${v.cause.resource}: ${v.cause.rule}.`);
+      if (v.action) parts.push(v.action);
+      add(rule, parts.join(" "));
+    }
+    if (path.outageRisk?.length) add("VPCD006", `Outage risk: ${where}. The plan replaces ${path.outageRisk.join(", ")} by deleting before creating.`);
+  }
+  const sarif = {
+    $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+    version: "2.1.0",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "vpcdiff",
+            version: opts.version,
+            informationUri: HELP,
+            rules: RULES.map((r) => ({
+              id: r.id,
+              name: r.name,
+              shortDescription: { text: r.short },
+              fullDescription: { text: r.full },
+              helpUri: HELP,
+              defaultConfiguration: { level: r.level },
+              properties: { tags: r.tags, ...r.severity ? { "security-severity": r.severity } : {} }
+            }))
+          }
+        },
+        results
+      }
+    ]
+  };
+  return `${JSON.stringify(sarif, null, 2)}
+`;
+}
+
+// ../cli/src/source.ts
+import { basename, isAbsolute, join, relative, sep } from "node:path";
+var ADDRESS2 = /^((?:module\.[A-Za-z0-9_-]+(?:\[[^\]]*\])?\.)*)([a-z][a-z0-9_]*)\.([A-Za-z0-9_-]+)(?:\[[^\]]*\])?$/;
+var MAX_FILES_PER_DIR = 500;
+var MAX_FILE_CHARS = 2 * 1024 * 1024;
+var MAX_FILES_TOTAL = 2e3;
+function sourceLocator(plan, where, fs) {
+  const { root } = where;
+  const config = plan?.configuration?.root_module;
+  const dirs = /* @__PURE__ */ new Map();
+  let realRoot;
+  try {
+    realRoot = fs.realPath(root);
+  } catch {
+    realRoot = void 0;
+  }
+  let budget = MAX_FILES_TOTAL;
+  function indexDir(dir) {
+    const cached = dirs.get(dir);
+    if (cached) return cached;
+    const index = /* @__PURE__ */ new Map();
+    dirs.set(dir, index);
+    let names;
+    try {
+      names = fs.readDir(dir).filter((n) => n.endsWith(".tf")).toSorted().slice(0, MAX_FILES_PER_DIR);
+    } catch {
+      return index;
+    }
+    for (const name of names) {
+      if (budget-- <= 0 || realRoot === void 0) break;
+      let text;
+      try {
+        if (outside(realRoot, fs.realPath(join(dir, name)))) continue;
+        text = fs.readFile(join(dir, name));
+      } catch {
+        continue;
+      }
+      if (text.length > MAX_FILE_CHARS) continue;
+      const file = relative(root, join(dir, name)).split(sep).join("/");
+      const lines = text.split("\n");
+      for (const [i, line] of lines.entries()) {
+        const m = /^\s*resource\s+"([^"]+)"\s+"([^"]+)"/.exec(line);
+        if (m && !index.has(`${m[1]}.${m[2]}`)) index.set(`${m[1]}.${m[2]}`, { file, line: i + 1 });
+      }
+    }
+    return index;
+  }
+  return (address) => {
+    const m = ADDRESS2.exec(address);
+    if (!m) return void 0;
+    let dir = where.dir;
+    if (outside(root, dir)) return void 0;
+    let calls = config?.module_calls;
+    for (const [, name = ""] of (m[1] ?? "").matchAll(/module\.([A-Za-z0-9_-]+)(?:\[[^\]]*\])?\./g)) {
+      const call = calls && Object.hasOwn(calls, name) ? calls[name] : void 0;
+      const source = call?.source;
+      if (typeof source !== "string" || !(source.startsWith("./") || source.startsWith("../"))) return void 0;
+      dir = join(dir, source);
+      if (outside(root, dir)) return void 0;
+      calls = call?.module?.module_calls;
+    }
+    return indexDir(dir).get(`${m[2]}.${m[3]}`);
+  };
+}
+function outside(root, dir) {
+  const rel = relative(root, dir);
+  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+function repoPath(root, file) {
+  return outside(root, file) || relative(root, file) === "" ? basename(file) : relative(root, file).split(sep).join("/");
+}
+
 // src/main.ts
 var MARKER = "<!-- vpcdiff-action -->";
 var FAIL_ON = ["added", "changed", "unknown", "never"];
@@ -3863,10 +4242,12 @@ async function run2(env) {
     return 2;
   }
   let result;
+  let planJson;
   try {
     const text = env.readFile(planPath);
     if (text.length > MAX_PLAN_CHARS) throw new PlanError(`the plan is larger than ${MAX_PLAN_CHARS / 1024 / 1024} MB`);
-    result = withoutControls(analyze(JSON.parse(text)));
+    planJson = JSON.parse(text);
+    result = withoutControls(analyze(planJson));
   } catch (e) {
     const why = e instanceof SyntaxError ? "the file is not valid JSON" : e instanceof PlanError ? e.message : e.message;
     env.log(`::error::${escape(`vpcdiff: ${planPath}: ${why}`)}`);
@@ -3875,6 +4256,13 @@ async function run2(env) {
   const markdown = renderMarkdown(result, { all: input(env, "all", "false") === "true" });
   if (env.vars.GITHUB_STEP_SUMMARY) env.appendFile(env.vars.GITHUB_STEP_SUMMARY, markdown);
   setOutputs(env, result);
+  const sarifPath = input(env, "sarif");
+  if (sarifPath) {
+    const root = env.cwd;
+    const locate = sourceLocator(planJson, { root, dir: resolve(root, input(env, "source-dir", ".")) }, env);
+    env.writeFile(resolve(root, sarifPath), renderSarif(result, { version: ENGINE_VERSION, planUri: repoPath(root, resolve(root, planPath)), locate }));
+    env.log(`vpcdiff: wrote SARIF to ${sarifPath}.`);
+  }
   if (input(env, "comment", "true") === "true") {
     try {
       await comment(env, markdown);
@@ -3902,6 +4290,10 @@ process.exitCode = await run2({
   vars: process.env,
   readFile: (p) => readFileSync(p, "utf8"),
   appendFile: (p, t) => appendFileSync(p, t),
+  writeFile: (p, t) => writeFileSync(p, t),
+  readDir: (d) => readdirSync(d),
+  realPath: (p) => realpathSync(p),
+  cwd: process.cwd(),
   fetch: globalThis.fetch,
   log: (line) => process.stdout.write(`${line}
 `)

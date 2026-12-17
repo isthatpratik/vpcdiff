@@ -68,6 +68,21 @@ It comments on the pull request, writes the report to the job summary, and fails
 check when the plan opens a path. Full setup: [`packages/action`](packages/action/README.md).
 Listed on the [GitHub Marketplace](https://github.com/marketplace/actions/vpcdiff).
 
+To see findings in GitHub code scanning, with each one on the `resource` block that decides
+it, write SARIF and upload it:
+
+```yaml
+- uses: isthatpratik/vpcdiff@v0.3.2
+  with:
+    plan: plan.json
+    sarif: vpcdiff.sarif
+    source-dir: infra   # where Terraform ran
+- uses: github/codeql-action/upload-sarif@v4
+  if: always()
+  with:
+    sarif_file: vpcdiff.sarif
+```
+
 ## Quick start (CLI)
 
 ```sh
@@ -131,7 +146,8 @@ ADDED     internet -> aws_instance.db  tcp/5432
     ...
 ```
 
-Options: `--format text|json|markdown`, `--all` (also unchanged paths),
+Options: `--format text|json|markdown|sarif` (SARIF for code scanning; `--source-dir <dir>`
+points results at the resource blocks in that directory and its local modules; locations are relative to the Git repository root), `--all` (also unchanged paths),
 `--fail-on added|changed|unknown|never` (default `added`; `added` also fails when the plan
 widens a path from the internet, for example a rule that goes from one host to
 `0.0.0.0/0`, or when a path that was open can no longer be decided). Set `NO_COLOR=1` to turn color off. Exit codes: `0` no failing paths, `1` failing paths, `2` usage or input
@@ -142,7 +158,7 @@ error, `3` the only failing paths are ones the engine cannot decide (review them
 | Interface | Use |
 |---|---|
 | Web viewer | Load a plan in the browser. Each path, from the internet or inside the VPC, with a verdict in plain words and a hop table. The plan never leaves your device. |
-| CLI | Guided mode in a terminal, or text, JSON, or Markdown output. Exit code `1` when the plan adds new exposure. |
+| CLI | Guided mode in a terminal, or text, JSON, or Markdown output. Exit code `1` when the plan adds new exposure, `3` when only undecided paths fail. |
 | GitHub Action | Posts a reachability summary on the pull request. |
 
 All three use the same engine.
