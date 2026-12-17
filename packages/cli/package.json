@@ -41,7 +41,7 @@
   ],
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "build": "esbuild src/bin.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist/vpcdiff.mjs --legal-comments=none",
+    "build": "esbuild src/bin.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist/vpcdiff.mjs --legal-comments=none --define:__VPCDIFF_COMMIT__=\\\"${VPCDIFF_COMMIT:-}\\\"",
     "prepublishOnly": "pnpm build"
   },
   "exports": {
