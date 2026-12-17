@@ -4,6 +4,7 @@ import { withoutControls } from "@vpcdiff/engine/explain";
 import { exitCode, renderMarkdown, type FailOn } from "vpcdiff/render";
 import { renderSarif } from "vpcdiff/sarif";
 import { repoPath, sourceLocator } from "vpcdiff/source";
+import { parseWaivers, type Waivers } from "vpcdiff/waivers";
 
 /** Hidden marker that identifies the comment this action owns. */
 export const MARKER = "<!-- vpcdiff-action -->";
@@ -120,14 +121,25 @@ export async function run(env: Env): Promise<number> {
     env.log(`::error::${escape(`vpcdiff: ${planPath}: ${why}`)}`);
     return 2;
   }
-  const markdown = renderMarkdown(result, { all: input(env, "all", "false") === "true" });
+  let waivers: Waivers | undefined;
+  const waiversPath = input(env, "waivers");
+  if (waiversPath) {
+    try {
+      waivers = parseWaivers(env.readFile(waiversPath), new Date().toISOString().slice(0, 10));
+    } catch (e) {
+      env.log(`::error::${escape(`vpcdiff: ${waiversPath}: ${(e as Error).message}`)}`);
+      return 2;
+    }
+    for (const w of waivers.expired) env.log(`::warning::${escape(`vpcdiff: the waiver for ${w.path} (${w.owner}) expired on ${w.expires}; it no longer applies.`)}`);
+  }
+  const markdown = renderMarkdown(result, { all: input(env, "all", "false") === "true", waivers });
   if (env.vars.GITHUB_STEP_SUMMARY) env.appendFile(env.vars.GITHUB_STEP_SUMMARY, markdown);
   setOutputs(env, result);
   const sarifPath = input(env, "sarif");
   if (sarifPath) {
     const root = env.cwd;
     const locate = sourceLocator(planJson, { root, dir: resolve(root, input(env, "source-dir", ".")) }, env);
-    env.writeFile(resolve(root, sarifPath), renderSarif(result, { version: ENGINE_VERSION, planUri: repoPath(root, resolve(root, planPath)), locate }));
+    env.writeFile(resolve(root, sarifPath), renderSarif(result, { version: ENGINE_VERSION, planUri: repoPath(root, resolve(root, planPath)), locate, waivers }));
     env.log(`vpcdiff: wrote SARIF to ${sarifPath}.`);
   }
   if (input(env, "comment", "true") === "true") {
@@ -139,7 +151,7 @@ export async function run(env: Env): Promise<number> {
   }
   const s = result.summary;
   env.log(`vpcdiff: ${s.added} added, ${s.removed} removed, ${s.changed} changed, ${s.unknown} unknown, ${s.unchanged} unchanged`);
-  const code = exitCode(result, failOn);
+  const code = exitCode(result, failOn, waivers);
   setOutput(env, "result", code === 1 ? "fail" : code === 3 ? "undecided" : "pass");
   if (code === 1) {
     env.log(`::error::${escape(`vpcdiff: the plan has reachability changes at or above fail-on=${failOn}. See the job summary.`)}`);

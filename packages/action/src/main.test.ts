@@ -48,6 +48,14 @@ const pr = { "/event.json": JSON.stringify({ pull_request: { number: 7 } }) };
 const prVars = { GITHUB_EVENT_PATH: "/event.json", GITHUB_REPOSITORY: "octo/repo", GITHUB_API_URL: "https://api.test", "INPUT_GITHUB-TOKEN": "t0ken" };
 
 describe("vpcdiff action", () => {
+  it("passes when the only failing path is waived, and marks it", async () => {
+    const waivers = JSON.stringify({ waivers: [{ path: "internet->aws_instance.db:tcp:5432", reason: "migration", owner: "@db", expires: "2999-01-01" }] });
+    const { e, written } = env({ INPUT_PLAN: "/plan.json", INPUT_COMMENT: "false", INPUT_WAIVERS: "/w.json" }, { "/plan.json": plan("sg-5432-opened"), "/w.json": waivers });
+    expect(await run(e)).toBe(0);
+    expect(written["/summary"]).toContain("(waived)");
+    expect(written["/output"]).toContain("result=pass");
+  });
+
   it("writes SARIF that points at the resource block when asked", async () => {
     const tf = readFileSync(join(import.meta.dirname, "../../../fixtures/sg-5432-opened/after/main.tf"), "utf8");
     const { e, written } = env({ INPUT_PLAN: "/ws/plan.json", INPUT_COMMENT: "false", INPUT_SARIF: "out/vpcdiff.sarif", "INPUT_SOURCE-DIR": "infra" }, { "/ws/plan.json": plan("sg-5432-opened"), "/ws/infra/main.tf": tf });

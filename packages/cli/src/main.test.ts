@@ -1,3 +1,5 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { run } from "./main.ts";
@@ -101,5 +103,43 @@ describe("vpcdiff CLI", () => {
     expect(cli(["--format", "xml", "x"]).code).toBe(2);
     expect(cli([]).code).toBe(2);
     expect(cli(["/no/such/file.json"]).code).toBe(2);
+  });
+
+  describe("waivers", () => {
+    const dir = mkdtempSync(join(tmpdir(), "vpcdiff-waivers-"));
+    const write = (name: string, list: object[]) => {
+      const p = join(dir, name);
+      writeFileSync(p, JSON.stringify({ waivers: list }));
+      return p;
+    };
+    const opened = "internet->aws_instance.db:tcp:5432";
+
+    it("a waived path does not fail the check and is marked in the report", () => {
+      const file = write("ok.json", [{ path: opened, reason: "migration window", owner: "@db-team", expires: "2999-01-01" }]);
+      const { code, out } = cli(["--waivers", file, fixture("sg-5432-opened")]);
+      expect(code).toBe(0);
+      expect(out).toContain("waived until 2999-01-01 by @db-team: migration window");
+    });
+
+    it("an expired waiver warns and no longer applies", () => {
+      const file = write("old.json", [{ path: "internet->*", reason: "old", owner: "@x", expires: "2000-01-01" }]);
+      const { code, err } = cli(["--waivers", file, fixture("sg-5432-opened")]);
+      expect(code).toBe(1);
+      expect(err).toContain("expired on 2000-01-01");
+    });
+
+    it("a broken waivers file is an input error", () => {
+      const file = write("bad.json", [{ path: opened }]);
+      const { code, err } = cli(["--waivers", file, fixture("sg-5432-opened")]);
+      expect(code).toBe(2);
+      expect(err).toMatch(/waivers\[0\]\.reason/);
+    });
+
+    it("SARIF marks a waived result as suppressed", () => {
+      const file = write("ok2.json", [{ path: opened, reason: "accepted", owner: "@sec", expires: "2999-01-01" }]);
+      const { out } = cli(["--format", "sarif", "--waivers", file, fixture("sg-5432-opened")]);
+      expect(out).toContain('"kind": "external"');
+      expect(out).toContain("accepted (@sec, until 2999-01-01)");
+    });
   });
 });

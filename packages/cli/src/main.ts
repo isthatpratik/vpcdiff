@@ -7,6 +7,7 @@ import { renderPretty, type Colors } from "./pretty.ts";
 import { exitCode, renderMarkdown, renderText, type FailOn } from "./render.ts";
 import { renderSarif } from "./sarif.ts";
 import { repoPath, sourceLocator } from "./source.ts";
+import { parseWaivers, WaiverError, type Waivers } from "./waivers.ts";
 
 const USAGE = `Usage: vpcdiff [options] <plan.json | ->
        vpcdiff            (in a terminal: find a plan here and walk through it)
@@ -20,6 +21,9 @@ Make the input with:
 Options:
   -f, --format <text|json|markdown|sarif> Output format (default: text). sarif is
                                           for GitHub code scanning
+      --waivers <file>                    Paths the team accepts (JSON, with reason,
+                                          owner, and expiry): they are marked and do
+                                          not fail the check
       --source-dir <dir>                  Where Terraform ran, to point SARIF
                                           results at resource blocks (default: .)
   -a, --all                               Also show unchanged paths
@@ -61,6 +65,7 @@ export function run(argv: string[], io: Io): number {
         all: { type: "boolean", short: "a", default: false },
         "fail-on": { type: "string", default: "added" },
         "source-dir": { type: "string", default: "." },
+        waivers: { type: "string" },
         version: { type: "boolean", short: "v", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
@@ -103,7 +108,18 @@ export function run(argv: string[], io: Io): number {
     io.err(`vpcdiff: ${source}: ${why}\n`);
     return 2;
   }
-  const opts = { all: values.all };
+  let waivers: Waivers | undefined;
+  if (values.waivers) {
+    try {
+      // Expiry is a calendar date in UTC; the CLI (not the engine) reads the clock.
+      waivers = parseWaivers(readFileSync(values.waivers, "utf8"), new Date().toISOString().slice(0, 10));
+    } catch (e) {
+      io.err(`vpcdiff: ${values.waivers}: ${e instanceof WaiverError ? e.message : (e as Error).message}\n`);
+      return 2;
+    }
+    for (const w of waivers.expired) io.err(`vpcdiff: warning: waiver for ${w.path} (${w.owner}) expired on ${w.expires}; it no longer applies\n`);
+  }
+  const opts = { all: values.all, waivers };
   const name = source === "-" ? undefined : source;
   // Text and Markdown show plan strings; JSON escapes control characters by itself.
   const shown = withoutControls(result);
@@ -112,11 +128,11 @@ export function run(argv: string[], io: Io): number {
     const root = repoRoot(process.cwd());
     const locate = sourceLocator(planJson, { root, dir: resolve(values["source-dir"]) }, { readFile: (p) => readFileSync(p, "utf8"), readDir: (d) => readdirSync(d), realPath: (p) => realpathSync(p) });
     const planUri = source === "-" ? "plan.json" : repoPath(root, resolve(source));
-    io.out(renderSarif(shown, { version: ENGINE_VERSION, planUri, locate }));
-    return exitCode(result, failOn);
+    io.out(renderSarif(shown, { version: ENGINE_VERSION, planUri, locate, waivers }));
+    return exitCode(result, failOn, waivers);
   }
   io.out(format === "json" ? toJson(result) : format === "markdown" ? renderMarkdown(shown, opts) : io.pretty ? renderPretty(io.pretty, shown, { ...opts, name }) : renderText(shown, opts));
-  return exitCode(result, failOn);
+  return exitCode(result, failOn, waivers);
 }
 
 /** The nearest directory at or above `start` that holds `.git`, else `start`. */

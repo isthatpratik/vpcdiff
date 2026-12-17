@@ -146,6 +146,29 @@ ADDED     internet -> aws_instance.db  tcp/5432
     ...
 ```
 
+### Waivers
+
+A path the team has reviewed and accepts can be waived, so it stops failing the check. Each
+waiver needs a reason, an owner, and an expiry date; after that day it no longer applies and
+the CLI warns. `*` matches any run of characters in a path id (ids are in `--format json`).
+
+```json
+{
+  "waivers": [
+    {
+      "path": "internet->aws_lb.web:tcp:443",
+      "reason": "Public website entry point",
+      "owner": "@web-team",
+      "expires": "2027-06-30"
+    }
+  ]
+}
+```
+
+Pass it with `--waivers vpcdiff.waivers.json` (CLI) or `waivers:` (Action). Waived paths stay
+in the report, marked as waived; SARIF marks them as suppressed. Anyone who can edit the file
+can silence the check, so put it under CODEOWNERS with a security reviewer.
+
 Options: `--format text|json|markdown|sarif` (SARIF for code scanning; `--source-dir <dir>`
 points results at the resource blocks in that directory and its local modules; locations are relative to the Git repository root), `--all` (also unchanged paths),
 `--fail-on added|changed|unknown|never` (default `added`; `added` also fails when the plan
