@@ -56,8 +56,8 @@ that ships malicious code is worse than no reviewer. What the repository does:
 - **Pinned actions.** Every GitHub Action in a workflow is pinned to a full commit SHA.
   `zizmor` lints the workflows on each change; CodeQL scans the TypeScript code; OpenSSF
   Scorecard checks the repository each week.
-- **Install cooldown.** pnpm does not install a version that is less than 3 days old
-  (`minimumReleaseAge`), and Dependabot waits 3 days before it proposes one.
+- **Install cooldown.** pnpm does not install a version that is less than 7 days old
+  (`minimumReleaseAge`), and Dependabot waits 7 days before it proposes one.
 - **Reproducible Action bundle.** CI rebuilds `packages/action/dist` and fails if it differs
   from the committed file.
 - **Releases.** npm publishing uses trusted publishing (OIDC, no stored token) from a

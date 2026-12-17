@@ -32,7 +32,10 @@ jobs:
           fetch-depth: 0
       - name: Check that the release commit is on main
         run: git merge-base --is-ancestor HEAD origin/main || { echo "::error::The release tag does not point at a commit on main."; exit 1; }
+      # No dependency cache in a release job: a poisoned cache would ship in the release.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          cache: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
