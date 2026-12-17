@@ -18,6 +18,9 @@ export const FAQ: { q: string; a: string }[] = [
   { q: "Does it check traffic between my own services?", a: "Yes, on AWS. When a security group allows traffic from another group, such as a load balancer to its service or an app to its database, vpcdiff checks that path too: both groups, the routes, and the network ACLs both ways, also across a VPC peering connection or a transit gateway. A plan that cuts such a path gets a review. Google Cloud and Azure paths start at the internet." },
   { q: "Does it work with OpenTofu?", a: "Yes. OpenTofu writes the same plan JSON as Terraform (tofu show -json). CI plans every test fixture with OpenTofu and checks that the result is byte for byte the same." },
   { q: "Can it block a pull request?", a: "Yes. The GitHub Action fails the check when the plan adds a path from the internet, makes one wider (such as a rule that goes from one host to 0.0.0.0/0), or leaves an open path that can no longer be decided (you choose the level with fail-on; changed also counts other changes, and paths inside the VPC that open or close), writes the report to the job summary, and keeps one comment on the pull request up to date." },
+  { q: "Can the findings show up in GitHub code scanning?", a: "Yes. The CLI (--format sarif) and the GitHub Action (sarif input) write SARIF. Upload it with github/codeql-action/upload-sarif and each finding appears on the resource block whose rule decides it, with a severity." },
+  { q: "Can a coding agent use vpcdiff?", a: "Yes. vpcdiff mcp is a read only MCP server with one tool that checks a plan file and returns the report and an exit code: 1 when the plan opens or widens a path, 3 when a person must review undecided paths. It reads only JSON files in its working directory and makes no network requests." },
+  { q: "How do I accept a path I mean to open?", a: "Add it to a waivers file with a reason, an owner, and an expiry date, and pass the file with --waivers or the Action's waivers input. The path stays in the report, marked as waived, and stops failing the check until the date passes. Keep the file under CODEOWNERS." },
   { q: "What does it cost?", a: "Nothing. vpcdiff is free and open source under the Apache 2.0 license." },
 ];
 
@@ -106,5 +109,5 @@ export function jsonLd(version: string): string {
 /** sitemap.xml for the two pages. `lastmod` is the date of the last commit that touched the site. */
 export function sitemap(lastmod: string | undefined): string {
   const mod = lastmod ? `<lastmod>${lastmod}</lastmod>` : "";
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${SITE}</loc>${mod}</url>\n  <url><loc>${SITE}app/</loc>${mod}</url>\n</urlset>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${SITE}</loc>${mod}</url>\n  <url><loc>${SITE}app/</loc>${mod}</url>\n  <url><loc>${SITE}security/</loc>${mod}</url>\n</urlset>\n`;
 }

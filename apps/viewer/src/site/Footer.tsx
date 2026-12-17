@@ -9,18 +9,19 @@ import { Cta } from "./Cta.tsx";
 import { Divider, PAD } from "./rails.tsx";
 
 const RAIL = "relative mx-3 border-x border-litt-line sm:mx-6 xl:mx-auto xl:max-w-[1200px]";
-const APP = "./app/";
-const BASE = import.meta.env.BASE_URL;
-
-/** Footer links in three short groups: the product, ways to use it, and references. */
-const GROUPS: { title: string; links: [string, string][] }[] = [
+/**
+ * Footer links in three short groups: the product, ways to use it, and references. `base`
+ * is the way back to the landing page: "" on the landing page, "../" on a subpage.
+ */
+const groups = (base: "" | "../"): { title: string; links: [string, string][] }[] => [
   {
     title: "Product",
     links: [
-      ["Viewer", APP],
-      ["How it works", "#how"],
-      ["Coverage", "#coverage"],
-      ["FAQ", "#faq"],
+      ["Viewer", `${base || "./"}app/`],
+      ["How it works", `${base}#how`],
+      ["Coverage", `${base}#coverage`],
+      ["FAQ", `${base}#faq`],
+      ["Security", base ? "./" : "./security/"],
     ],
   },
   {
@@ -38,8 +39,8 @@ const GROUPS: { title: string; links: [string, string][] }[] = [
       ["Docs", `${REPO}/tree/main/docs`],
       ["Support matrix", `${REPO}#support-matrix`],
       ["Roadmap", `${REPO}#roadmap`],
-      ["llms.txt", `${BASE}llms.txt`],
-      ["llms-full.txt", `${BASE}llms-full.txt`],
+      ["llms.txt", `${base || "./"}llms.txt`],
+      ["llms-full.txt", `${base || "./"}llms-full.txt`],
     ],
   },
 ];
@@ -73,7 +74,7 @@ function Report() {
   );
 }
 
-export function Footer() {
+export function Footer({ base = "" }: { base?: "" | "../" }) {
   return (
     <footer id="footer">
       <div className={RAIL}>
@@ -87,13 +88,13 @@ export function Footer() {
               </a>
             </div>
             <div className="flex items-center gap-3">
-              <Cta href={APP} primary>
+              <Cta href={`${base || "./"}app/`} primary>
                 Try it free
               </Cta>
               <GithubLink />
             </div>
           </div>
-          {GROUPS.map((g) => (
+          {groups(base).map((g) => (
             <nav key={g.title} aria-label={g.title} className="grid content-start gap-4 bg-litt-canvas px-6 py-12 md:px-8 md:py-14">
               <p className={LABEL}>{g.title}</p>
               <ul className="grid gap-1 text-litt-small text-litt-fg-muted">

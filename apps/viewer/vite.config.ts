@@ -64,11 +64,12 @@ export default defineConfig({
   server: { fs: { allow: [fileURLToPath(new URL("../..", import.meta.url))] } },
   build: {
     target: "es2023",
-    // Two pages on one origin: the landing page at / and the viewer at /app/.
+    // Three pages on one origin: the landing page at /, the viewer at /app/, and /security/.
     rollupOptions: {
       input: {
         site: fileURLToPath(new URL("./index.html", import.meta.url)),
         app: fileURLToPath(new URL("./app/index.html", import.meta.url)),
+        security: fileURLToPath(new URL("./security/index.html", import.meta.url)),
       },
     },
   },
