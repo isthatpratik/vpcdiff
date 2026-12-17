@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { analyze } from "./index.js";
 import { ModelBuilder, type Endpoint, type SecurityGroup } from "./model.js";
-import { parsePlan } from "./plan.js";
+import { parsePlan, stripKeys } from "./plan.js";
 import { network, only, plan, sgRule, type Res, type Values } from "./testkit.js";
 
 const lbSg: Res = { type: "aws_security_group", name: "lb", after: { id: "sg-lb", vpc_id: "vpc-1", ingress: [], egress: [] } };
@@ -139,5 +139,15 @@ describe("security group egress", () => {
   it("reads the subnet CIDR of an endpoint", () => {
     const ep = endpoint(network());
     expect(ep.subnetCidr).toEqual({ ok: true, value: [[167772416, 167772671]] });
+  });
+});
+
+describe("stripKeys", () => {
+  it("removes instance keys like the old regular expression, in linear time", () => {
+    const old = (a: string) => a.replace(/\[[^\]]*\]/g, "");
+    for (const a of ['module.a["x"].aws_subnet.b[0]', "aws_vpc.main", 'a["[b"]c', "a[b", "a]b[c]d", "[[[x]"]) expect(stripKeys(a)).toBe(old(a));
+    const hostile = "[".repeat(200_000);
+    // Quadratic work on this input would run far past the test timeout.
+    expect(stripKeys(hostile)).toBe(hostile);
   });
 });

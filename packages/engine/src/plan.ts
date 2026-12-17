@@ -51,7 +51,23 @@ export class PlanError extends Error {}
 
 export const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 
-export const stripKeys = (address: string) => address.replace(/\[[^\]]*\]/g, "");
+/**
+ * The address without instance keys (`module.a["x"].aws_subnet.b[0]` to `module.a.aws_subnet.b`).
+ * Same result as removing each `[` up to the next `]`, in linear time: a regular expression
+ * would retry from every `[` of a hostile address (CodeQL js/polynomial-redos).
+ */
+export function stripKeys(address: string): string {
+  let out = "";
+  let i = 0;
+  while (i < address.length) {
+    const open = address.indexOf("[", i);
+    const close = open < 0 ? -1 : address.indexOf("]", open + 1);
+    if (close < 0) return out + address.slice(i);
+    out += address.slice(i, open);
+    i = close + 1;
+  }
+  return out;
+}
 
 interface ConfigInfo {
   refs: Record<string, string[]>;

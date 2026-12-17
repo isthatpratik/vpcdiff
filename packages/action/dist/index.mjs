@@ -977,7 +977,18 @@ var cmp = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 var PlanError = class extends Error {
 };
 var isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
-var stripKeys = (address) => address.replace(/\[[^\]]*\]/g, "");
+function stripKeys(address) {
+  let out = "";
+  let i = 0;
+  while (i < address.length) {
+    const open = address.indexOf("[", i);
+    const close = open < 0 ? -1 : address.indexOf("]", open + 1);
+    if (close < 0) return out + address.slice(i);
+    out += address.slice(i, open);
+    i = close + 1;
+  }
+  return out;
+}
 var MODULE_PATH = "(?:module\\.[\\w-]+(?:\\[[^\\]]+\\])?\\.)*";
 var RESOURCE_REF = new RegExp(`^${MODULE_PATH}(?:aws|google|azurerm)_\\w+\\.[\\w-]+(?:\\[[^\\]]+\\])?(?:\\.|$)`);
 var RESOURCE_BASE = new RegExp(`^(${MODULE_PATH}(?:aws|google|azurerm)_\\w+\\.[\\w-]+(?:\\[[^\\]]+\\])?)$`);
