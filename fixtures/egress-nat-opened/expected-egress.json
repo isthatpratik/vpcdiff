@@ -1,0 +1,96 @@
+{
+  "format": "0.2",
+  "summary": {
+    "added": 1,
+    "removed": 0,
+    "changed": 0,
+    "unchanged": 0,
+    "unknown": 0
+  },
+  "paths": [
+    {
+      "id": "aws_instance.worker->internet:tcp:443",
+      "from": "aws_instance.worker",
+      "fromType": "aws_instance",
+      "direction": "outbound",
+      "to": "internet",
+      "toType": "internet",
+      "protocol": "tcp",
+      "ports": "443",
+      "change": "added",
+      "before": {
+        "verdict": "blocked",
+        "sources": [],
+        "hops": [
+          {
+            "hop": "source-security-group",
+            "resource": "aws_security_group.worker",
+            "decision": "allow",
+            "rule": "aws_security_group.worker egress tcp 443 to 0.0.0.0/0",
+            "doc": "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html"
+          },
+          {
+            "hop": "source-nacl-outbound",
+            "resource": "default NACL of aws_vpc.main",
+            "decision": "allow",
+            "rule": "default NACL of aws_vpc.main egress rule 100: allow all traffic (AWS default)",
+            "doc": "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html"
+          },
+          {
+            "hop": "source-route",
+            "resource": "aws_route_table.private",
+            "decision": "deny",
+            "rule": "aws_route_table.private has no route to the internet",
+            "doc": "https://docs.aws.amazon.com/vpc/latest/userguide/route-tables-priority.html"
+          }
+        ],
+        "reason": "aws_route_table.private has no route to the internet"
+      },
+      "after": {
+        "verdict": "allowed",
+        "sources": [
+          "internet"
+        ],
+        "hops": [
+          {
+            "hop": "source-security-group",
+            "resource": "aws_security_group.worker",
+            "decision": "allow",
+            "rule": "aws_security_group.worker egress tcp 443 to 0.0.0.0/0",
+            "doc": "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html"
+          },
+          {
+            "hop": "source-nacl-outbound",
+            "resource": "default NACL of aws_vpc.main",
+            "decision": "allow",
+            "rule": "default NACL of aws_vpc.main egress rule 100: allow all traffic (AWS default)",
+            "doc": "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html"
+          },
+          {
+            "hop": "source-route",
+            "resource": "aws_route_table.private",
+            "decision": "allow",
+            "rule": "aws_route_table.private route 0.0.0.0/0 -> nat gateway",
+            "doc": "https://docs.aws.amazon.com/vpc/latest/userguide/route-tables-priority.html"
+          },
+          {
+            "hop": "nat-gateway",
+            "resource": "aws_nat_gateway.main",
+            "decision": "allow",
+            "rule": "aws_nat_gateway.main (public, aws_subnet.public); default NACL of aws_vpc.main ingress rule 100: allow all traffic (AWS default); default NACL of aws_vpc.main egress rule 100: allow all traffic (AWS default); aws_route_table.public route 0.0.0.0/0 -> aws_internet_gateway.main",
+            "doc": "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html"
+          },
+          {
+            "hop": "source-nacl-inbound",
+            "resource": "default NACL of aws_vpc.main",
+            "decision": "allow",
+            "rule": "default NACL of aws_vpc.main ingress rule 100: allow all traffic (AWS default)",
+            "doc": "https://docs.aws.amazon.com/vpc/latest/userguide/custom-network-acl.html#nacl-ephemeral-ports"
+          }
+        ],
+        "reason": ""
+      }
+    }
+  ],
+  "notes": []
+}
