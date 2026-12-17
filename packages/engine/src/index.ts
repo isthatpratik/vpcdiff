@@ -112,9 +112,9 @@ function changeOf(before: Outcome, after: Outcome): Change {
 }
 
 /** Endpoints by address; RDS and load balancers have one entry per possible subnet. */
-function endpointsOf(snap: Snapshot): Map<string, Endpoint[]> {
+function endpointsOf(snap: Snapshot, egress: boolean): Map<string, Endpoint[]> {
   const out = new Map<string, Endpoint[]>();
-  for (const e of new ModelBuilder(snap).endpoints()) out.set(e.address, [...(out.get(e.address) ?? []), e]);
+  for (const e of new ModelBuilder(snap, { egress }).endpoints()) out.set(e.address, [...(out.get(e.address) ?? []), e]);
   return out;
 }
 
@@ -300,8 +300,8 @@ function run(plan: unknown, budget: Budget, pins: ReadonlyMap<string, string>): 
     return out;
   };
   const { before, after } = parsePlan(plan, pins);
-  const epBefore = endpointsOf(before);
-  const epAfter = endpointsOf(after);
+  const epBefore = endpointsOf(before, budget.egress);
+  const epAfter = endpointsOf(after, budget.egress);
   const addresses = [...new Set([...epBefore.keys(), ...epAfter.keys()])].toSorted(cmp);
   const paths: Path[] = [];
 

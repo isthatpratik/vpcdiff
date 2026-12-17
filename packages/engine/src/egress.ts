@@ -70,6 +70,10 @@ function routeSplit(table: RouteTable, routes: Route[], addrs: IntervalSet, igw:
         out.undecided = union(out.undecided, m);
         out.why.push(t.nat.reason);
       } else out.nat.set(t.nat.value, union(out.nat.get(t.nat.value) ?? EMPTY, m));
+    } else if (t.kind === "drop" && t.peering !== undefined) {
+      // A peered VPC can use public address ranges; what lies beyond it is not modeled.
+      out.undecided = union(out.undecided, m);
+      out.why.push(`${route.text}: traffic through a vpc peering connection is not modeled yet`);
     } else if (t.kind === "drop") out.denied.push(`${route.text}: ${t.why}`);
     else if (t.kind === "local") out.denied.push(`${route.text}: the local route stays inside the VPC`);
     else {
@@ -87,11 +91,23 @@ function natLeg(ep: Endpoint, nat: NatGateway, dests: IntervalSet, p: Protocol, 
   const deny = (rule: string) => ({ allowed: EMPTY, decision: "deny" as const, rule });
   const unknown = (rule: string) => ({ allowed: EMPTY, decision: "unknown" as const, rule, undecided: rule });
   if (!nat.connectivity.ok) return unknown(nat.connectivity.reason);
-  // "If you route traffic from the private NAT gateway to the internet gateway, the internet gateway drops the traffic."
-  if (nat.connectivity.value === "private") return deny(`${nat.address} is a private NAT gateway: the internet gateway drops its traffic`);
+  // A regional NAT gateway, or one whose subnet is not known: say that first.
+  if (!nat.subnet.ok) return unknown(nat.subnet.reason);
+  if (nat.connectivity.value === "private") {
+    // "If you route traffic from the private NAT gateway to the internet gateway, the internet
+    // gateway drops the traffic." Other targets (a transit gateway to a central egress VPC)
+    // are not modeled, so they stay unknown.
+    if (!nat.routeTable.ok) return unknown(nat.routeTable.reason);
+    const t = nat.routeTable.value;
+    if (!t.routes.ok) return unknown(t.routes.reason);
+    const vpcIgw = nat.vpc.ok && nat.vpc.value.igw.ok ? nat.vpc.value.igw.value : undefined;
+    const sp = routeSplit(t, t.routes.value, dests, vpcIgw);
+    if (typeof sp === "string") return unknown(sp);
+    if (!isEmpty(sp.undecided) || sp.why.length) return unknown(`${nat.address} is a private NAT gateway; ${sp.why.join("; ")}`);
+    return deny(`${nat.address} is a private NAT gateway: it has no public address, and the internet gateway drops its traffic`);
+  }
   if (!nat.noEip.ok) return unknown(nat.noEip.reason);
   if (nat.noEip.value) return unknown(`${nat.noEip.value}; AWS requires one for a public NAT gateway`);
-  if (!nat.subnet.ok) return unknown(nat.subnet.reason);
   if (!nat.nacl.ok) return unknown(nat.nacl.reason);
   if (!nat.vpc.ok) return unknown(nat.vpc.reason);
   const acl = nat.nacl.value;
@@ -115,7 +131,8 @@ function natLeg(ep: Endpoint, nat: NatGateway, dests: IntervalSet, p: Protocol, 
   const resIn = ephemeral(acl.ingress.value, reqOut.allowed, p);
   const passed = resIn.full;
   texts.push(...reqOut.texts, resIn.text);
-  if (isEmpty(passed)) return deny(`${acl.resource} on the NAT gateway's subnet denies the request or the response: ${texts.filter(Boolean).join("; ")}`);
+  if (isEmpty(reqOut.allowed) || isEmpty(resIn.some)) return deny(`${acl.resource} on the NAT gateway's subnet denies the request or the response: ${texts.filter(Boolean).join("; ")}`);
+  if (isEmpty(passed)) return unknown(`${acl.resource} on the NAT gateway's subnet allows the response only on some ports in ${formatPorts(EPHEMERAL)}; the result depends on the port the NAT gateway picks`);
   // The NAT gateway's own route must reach the VPC's internet gateway.
   if (!nat.routeTable.ok) return unknown(nat.routeTable.reason);
   const table = nat.routeTable.value;
@@ -227,10 +244,11 @@ export function evaluateEgress(ep: Endpoint | undefined, p: Protocol, ports: Ran
   }
   if (isEmpty(reached)) {
     for (const f of failed) add(f.hop, f.resource, f.decision, f.rule);
-    const why = failed.map((f) => f.rule).join("; ");
+    const why = [...failed.map((f) => f.rule), ...(!isEmpty(split.undecided) ? [`${cidrList(split.undecided)}: ${split.why.join("; ")}`] : [])].join("; ");
     return stop(failed.some((f) => f.decision === "unknown") || !isEmpty(split.undecided) ? "unknown" : "blocked", why);
   }
-  for (const f of failed) undecided.push(`${f.rule}`);
+  // Only branches no hop could decide go in the reason; a denied branch is decided.
+  for (const f of failed) if (f.decision === "unknown") undecided.push(f.rule);
 
   // 6. The response back into the source subnet, on ephemeral ports.
   if (!acl.ingress.ok) return unknownAt("source-nacl-inbound", acl.resource, acl.ingress.reason);
@@ -266,6 +284,10 @@ export function egressCuts(ep: Endpoint | undefined): IntervalSet[] {
   const cuts: IntervalSet[] = [];
   if (ep.securityGroups.ok) for (const g of ep.securityGroups.value) if (g.egress.ok) cuts.push(...g.egress.value.map((r) => r.ports));
   if (ep.nacl.ok && ep.nacl.value.egress.ok) cuts.push(...ep.nacl.value.egress.value.map((r) => r.ports));
-  for (const nat of ep.nats?.values() ?? []) if (nat.nacl.ok && nat.nacl.value.egress.ok) cuts.push(...nat.nacl.value.egress.value.map((r) => r.ports));
+  for (const nat of ep.nats?.values() ?? []) {
+    if (!nat.nacl.ok) continue;
+    if (nat.nacl.value.egress.ok) cuts.push(...nat.nacl.value.egress.value.map((r) => r.ports));
+    if (nat.nacl.value.ingress.ok) cuts.push(...nat.nacl.value.ingress.value.map((r) => r.ports));
+  }
   return cuts;
 }

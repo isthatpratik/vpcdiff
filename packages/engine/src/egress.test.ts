@@ -1,6 +1,8 @@
 // Paths to the internet (docs/semantics/egress.md, ADR 0013).
 import { describe, expect, it } from "vitest";
 import { analyze, type Path } from "./index.js";
+import { ModelBuilder } from "./model.js";
+import { parsePlan } from "./plan.js";
 import { naclRule, network, plan, sgRule, type Res, type Values } from "./testkit.js";
 
 const res = (type: string, name: string, after: Values | null, extra: Partial<Res> = {}): Res => ({ type, name, after, ...extra });
@@ -99,5 +101,48 @@ describe("paths to the internet", () => {
   it("does not check load balancers", () => {
     const lb = res("aws_lb", "web", { id: "arn:lb", arn: "arn:lb", internal: false, load_balancer_type: "application", subnets: ["subnet-1"], subnet_mapping: [], security_groups: ["sg-1"] });
     expect(outbound(network({ sg: sg(out443), instance: null }, [lb]))).toEqual([]);
+  });
+
+  it("does not read NAT gateways when egress is off", () => {
+    const eps = new ModelBuilder(parsePlan(plan(natNetwork())).after).endpoints();
+    expect(eps.every((e) => e.nats === undefined)).toBe(true);
+    expect(new ModelBuilder(parsePlan(plan(natNetwork())).after, { egress: true }).endpoints().every((e) => e.nats?.size === 1)).toBe(true);
+  });
+
+  it("is unknown, not blocked, when the route goes to a peering connection", () => {
+    const rt = res("aws_route_table", "a", { id: "rtb-1", vpc_id: "vpc-1", route: [{ cidr_block: "0.0.0.0/0", vpc_peering_connection_id: "pcx-1" }] });
+    const p = one(outbound(network({ sg: sg(out443), rt })));
+    expect(p.after.verdict).toBe("unknown");
+    expect(p.after.reason).toContain("peering");
+  });
+
+  it("is unknown when the NAT subnet's ACL allows the response on only some ephemeral ports", () => {
+    const acl = res("aws_network_acl", "pub", { id: "acl-2", vpc_id: "vpc-1", subnet_ids: ["subnet-1"], ingress: [naclRule(100, "allow", "-1", 0, 0, "10.0.0.0/16"), naclRule(200, "allow", "tcp", 1024, 32767)], egress: [naclRule(100, "allow", "-1", 0, 0)] });
+    expect(one(outbound(natNetwork({}, [acl]))).after.verdict).toBe("unknown");
+  });
+
+  it("cuts ports at the NAT subnet's inbound rules", () => {
+    const acl = res("aws_network_acl", "pub", { id: "acl-2", vpc_id: "vpc-1", subnet_ids: ["subnet-1"], ingress: [naclRule(100, "allow", "tcp", 443, 443, "10.0.2.0/24"), naclRule(200, "allow", "tcp", 1024, 65535)], egress: [naclRule(100, "allow", "-1", 0, 0)] });
+    const resources = natNetwork({}, [acl]).map((r) => (r.type === "aws_security_group" ? sg([sgRule(0, 65535, ["0.0.0.0/0"])]) : r));
+    const allowed = outbound(resources).filter((p) => p.after.verdict === "allowed");
+    // 443 by rule 100; 1024-65535 because rule 200 also covers the source subnet.
+    expect(allowed.map((p) => `${p.protocol}/${p.ports}`)).toEqual(["tcp/443", "tcp/1024-65535"]);
+  });
+
+  it("is unknown for a private NAT gateway that routes to a transit gateway", () => {
+    const pub = res("aws_route_table", "a", { id: "rtb-1", vpc_id: "vpc-1", route: [{ cidr_block: "0.0.0.0/0", transit_gateway_id: "tgw-1" }] });
+    const resources = natNetwork({ connectivity_type: "private", allocation_id: null }).map((r) => (r.type === "aws_route_table" && r.name === "a" ? pub : r));
+    expect(one(outbound(resources)).after.verdict).toBe("unknown");
+  });
+
+  it("names the undecided route in the reason when no branch is allowed", () => {
+    const rt = res("aws_route_table", "a", { id: "rtb-1", vpc_id: "vpc-1", route: [{ cidr_block: "0.0.0.0/0", gateway_id: "igw-1" }, { cidr_block: "52.0.0.0/8", transit_gateway_id: "tgw-1" }] });
+    const p = one(outbound(network({ sg: sg(out443), rt, instance: res("aws_instance", "app", { id: "i-1", subnet_id: "subnet-1", vpc_security_group_ids: ["sg-1"], associate_public_ip_address: false, network_interface: [] }) })));
+    expect(p.after.verdict).toBe("unknown");
+    expect(p.after.reason).toContain("transit gateway");
+  });
+
+  it("says a regional NAT gateway is regional", () => {
+    expect(one(outbound(natNetwork({ availability_mode: "regional", subnet_id: null, allocation_id: null }))).after.reason).toContain("regional");
   });
 });

@@ -354,7 +354,14 @@ export class ModelBuilder {
   /** Unmodeled resources whose target cannot be resolved: they may change anything of their kind. */
   private readonly touchesAnything: Resource[] = [];
 
-  constructor(private readonly snap: Snapshot) {
+  /**
+   * `egress`: resolve NAT gateways for paths to the internet. Off, the model reads nothing
+   * about them, so a run without egress is the same as before ADR 0013 (no new ambiguity keys).
+   */
+  constructor(
+    private readonly snap: Snapshot,
+    private readonly opts: { egress?: boolean } = {},
+  ) {
     this.indexRuleResources();
     for (const r of snap.resources.values()) {
       if (!UNMODELED.has(r.type)) continue;
@@ -755,7 +762,7 @@ export class ModelBuilder {
     const t = typeOf(gw.value);
     if (t === "aws_internet_gateway") return { kind: "igw", address: gw.value };
     // Older configurations put a NAT gateway ID in gateway_id.
-    if (t === "aws_nat_gateway") return { ...(dropOf("nat_gateway_id") as Extract<RouteTarget, { kind: "drop" }>), nat: known(gw.value) };
+    if (t === "aws_nat_gateway") return { ...(dropOf("nat_gateway_id") as Extract<RouteTarget, { kind: "drop" }>), ...(this.opts.egress ? { nat: known(gw.value) } : {}) };
     return { kind: "other", text: t.replace(/^aws_/, "").replaceAll("_", " ") };
   }
 
@@ -800,7 +807,7 @@ export class ModelBuilder {
         const id = r.values.vpc_peering_connection_id;
         target = { ...target, peering: !isUnknown(r, ["vpc_peering_connection_id"]) && typeof id === "string" ? this.peeringById(r, id) : this.refTo(r, "vpc_peering_connection_id", "aws_vpc_peering_connection") };
       }
-      if (other === "nat_gateway_id" && target.kind === "drop") {
+      if (other === "nat_gateway_id" && target.kind === "drop" && this.opts.egress) {
         const id = r.values.nat_gateway_id;
         const byId = !isUnknown(r, ["nat_gateway_id"]) && typeof id === "string" ? this.snap.byId.get(id) : undefined;
         target = { ...target, nat: byId ? known(byId) : !isUnknown(r, ["nat_gateway_id"]) && typeof id === "string" ? unknown(`${r.address}: NAT gateway ${id} is not in this plan`) : this.refTo(r, "nat_gateway_id", "aws_nat_gateway") };
@@ -1131,7 +1138,7 @@ export class ModelBuilder {
       if (str(raw[key]) || isUnknown(r, [...path, key])) {
         const d = dropOf(key);
         if (d?.kind === "drop" && key === "vpc_peering_connection_id") return { ...d, peering: this.inlinePeering(r, raw, path) };
-        if (d?.kind === "drop" && key === "nat_gateway_id") {
+        if (d?.kind === "drop" && key === "nat_gateway_id" && this.opts.egress) {
           const id = raw.nat_gateway_id;
           const byId = !isUnknown(r, [...path, "nat_gateway_id"]) && typeof id === "string" ? this.snap.byId.get(id) : undefined;
           const refs = r.otherRefs.has("route") ? [] : fromConfig(this.snap, r, "route", "aws_nat_gateway");
@@ -1604,7 +1611,7 @@ export class ModelBuilder {
       routeTable: this.subnetRouteTable(subnet, vpc.value),
       az: azOf(s),
       transit: this.transit(),
-      nats: this.natGateways(),
+      ...(this.opts.egress ? { nats: this.natGateways() } : {}),
       ...(placement ? { placement } : {}),
       via,
     };
