@@ -32,12 +32,14 @@ export const RULES: Rule[] = [
   { id: "VPCD006", name: "OutageRisk", short: "Traffic on this path can drop during apply", full: "The plan replaces a resource on an open path by deleting it before it creates the new one. Consider create_before_destroy.", level: "warning", tags: ["reliability", "network"] },
   { id: "VPCD007", name: "TransportClassical", short: "A changed public listener has no post-quantum key exchange", full: "The load balancer listener on this internet path uses classical key exchange only, or no TLS at all. Consider a security policy with PQ in its name, for example ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09.", level: "note", tags: ["security", "cryptography", "post-quantum"] },
   { id: "VPCD008", name: "TransportWeakened", short: "The plan removes post-quantum key exchange from a public listener", full: "Before the plan, the load balancer listener on this internet path used a security policy with hybrid post-quantum key exchange. After it, it does not. Traffic recorded now can be decrypted later by a quantum computer. Use a policy with PQ in its name.", level: "warning", severity: "5.0", tags: ["security", "cryptography", "post-quantum"] },
+  { id: "VPCD009", name: "OutboundOpened", short: "The plan opens or changes a way out to the internet", full: "After this plan, a resource can open connections to the internet on this port, or to different addresses than before. Outbound access is how stolen data and secrets leave a network. Narrow the egress rule to the services the resource calls.", level: "warning", severity: "5.0", tags: ["security", "network", "egress"] },
 ];
 const RULE_INDEX = new Map(RULES.map((r, i) => [r.id, i]));
 
 function ruleFor(path: Path, failsAdded: Set<string>): string | undefined {
   const internet = path.from === "internet";
   if (path.change === "unknown") return "VPCD003";
+  if (path.direction === "outbound" && (path.change === "added" || path.change === "changed")) return "VPCD009";
   if (internet && path.change === "added") return "VPCD001";
   if (internet && path.change === "changed" && failsAdded.has(path.id)) return "VPCD002";
   if (internet && path.change === "removed") return "VPCD005";
@@ -88,7 +90,7 @@ export function renderSarif(result: Result, opts: SarifOptions): string {
       });
     const rule = ruleFor(path, failsAdded);
     if (rule) {
-      const parts = [`${v.title}: ${where}.`, v.body, `Before: ${outcomeLine(path.before, path.provider)}.`, `After: ${outcomeLine(path.after, path.provider)}.`];
+      const parts = [`${v.title}: ${where}.`, v.body, `Before: ${outcomeLine(path.before, path.provider, path.direction)}.`, `After: ${outcomeLine(path.after, path.provider, path.direction)}.`];
       if (v.cause) parts.push(`Deciding rule (${v.cause.hop}): ${v.cause.resource}: ${v.cause.rule}.`);
       if (v.action) parts.push(v.action);
       add(rule, parts.join(" "));

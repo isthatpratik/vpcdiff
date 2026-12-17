@@ -115,7 +115,7 @@ export async function run(env: Env): Promise<number> {
     const text = env.readFile(planPath);
     if (text.length > MAX_PLAN_CHARS) throw new PlanError(`the plan is larger than ${MAX_PLAN_CHARS / 1024 / 1024} MB`);
     planJson = JSON.parse(text);
-    result = withoutControls(analyze(planJson));
+    result = withoutControls(analyze(planJson, { egress: input(env, "egress", "false") === "true" }));
   } catch (e) {
     const why = e instanceof SyntaxError ? "the file is not valid JSON" : e instanceof PlanError ? e.message : (e as Error).message;
     env.log(`::error::${escape(`vpcdiff: ${planPath}: ${why}`)}`);

@@ -171,10 +171,22 @@ can silence the check, so put it under CODEOWNERS with a security reviewer.
 
 Options: `--format text|json|markdown|sarif` (SARIF for code scanning; `--source-dir <dir>`
 points results at the resource blocks in that directory and its local modules; locations are relative to the Git repository root), `--all` (also unchanged paths),
+`--egress` (also paths from instances and ECS services to the internet: see below),
 `--fail-on added|changed|unknown|never` (default `added`; `added` also fails when the plan
 widens a path from the internet, for example a rule that goes from one host to
 `0.0.0.0/0`, or when a path that was open can no longer be decided). Set `NO_COLOR=1` to turn color off. Exit codes: `0` no failing paths, `1` failing paths, `2` usage or input
 error, `3` the only failing paths are ones the engine cannot decide (review them by hand).
+
+### Paths to the internet (egress)
+
+`--egress` (CLI), `egress: true` (Action), or the **Outbound** switch in the viewer adds paths
+from EC2 instances and ECS services to public addresses: the egress rules, the subnet's
+network ACL both ways, the route, and then the internet gateway (with a public address) or a
+public NAT gateway. A plan that opens a new way out, for example `0.0.0.0/0` egress on a
+database tier or a private subnet routed through a new NAT gateway, shows as
+"Outbound opened" and SARIF rule `VPCD009`. Outbound paths fail only `--fail-on changed` or
+stricter, because almost every security group allows all egress. Details:
+[docs/semantics/egress.md](docs/semantics/egress.md), [ADR 0013](docs/adr/0013-egress-paths.md).
 
 ## Coding agents (MCP)
 
@@ -247,6 +259,7 @@ reported as `unknown` with a reason, never as allowed or blocked by guess.
 | Paths inside the VPC: endpoint to endpoint through a security group reference (`security_groups`, `source_security_group_id`, `referenced_security_group_id`, `self`) | supported in one VPC, across an active VPC peering connection (`aws_vpc_peering_connection`, `_accepter`), and through a transit gateway in the plan (IPv4); middlebox routes are unknown |
 | `aws_db_instance` (endpoint; `publicly_accessible`, `aws_db_subnet_group`) | supported |
 | `aws_lb` (endpoint; internet-facing ALB and NLB, `aws_lb_listener` for NLBs without groups) | supported |
+| Paths to the internet from `aws_instance` and `aws_ecs_service`: egress rules, subnet NACLs, routes, internet gateway with a public address, public zonal `aws_nat_gateway` (its subnet NACL and route) | supported with `--egress` (IPv4); regional NAT gateways, NAT instances, Network Firewall, and other route targets are `unknown` ([details](docs/semantics/egress.md)) |
 | Transport security on `aws_lb` paths: `aws_lb_listener` protocol and `ssl_policy` (hybrid post-quantum key exchange for policies with `PQ` in the name; classical otherwise, also for no policy, which gets `ELBSecurityPolicy-2016-08`) | reported per path, never changes a verdict ([details](docs/semantics/transport.md)) |
 | `aws_rds_cluster_instance` (Aurora endpoint; groups and subnet group from `aws_rds_cluster`) | supported |
 | `aws_ecs_service` (endpoint with awsvpc `network_configuration`; public IP on Fargate only) | supported |
@@ -312,6 +325,9 @@ security review, and an updated support matrix.
 5. [Azure and Google Cloud](https://github.com/isthatpratik/vpcdiff/issues/36): done in
    v0.3.0 ([ADR 0011](docs/adr/0011-multi-cloud.md)). Google Cloud VMs and Cloud SQL, and
    Azure VMs, from the internet (#95, #96).
+6. [Paths to the internet](https://github.com/isthatpratik/vpcdiff/issues/181): outbound
+   paths through internet and NAT gateways, opt-in with `--egress` ([ADR 0013](docs/adr/0013-egress-paths.md)).
+   Next: on by default, with fixtures and oracle notes; IPv6 egress.
 
 ## Repository layout
 

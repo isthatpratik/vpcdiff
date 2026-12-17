@@ -3500,7 +3500,7 @@ function natLeg(ep, nat, dests, p, ports) {
   if (isEmpty(split.igw)) return isEmpty(undecided) && !split.why.length ? deny(`${nat.address}: ${split.denied.join("; ") || `${table.resource} has no route to an internet gateway`}`) : unknown4(doubt.join("; "));
   const someOnly = subtract(intersect(resIn.some, reqOut.allowed), passed);
   const notes = [...doubt.length ? [`${cidrList(undecided)}: ${doubt.join("; ")}`] : [], ...!isEmpty(someOnly) ? [`responses from ${cidrList(someOnly)} pass ${acl.resource} only on some ephemeral ports`] : []];
-  return { allowed: split.igw, decision: equals(split.igw, dests) ? "allow" : "partial", rule: [`${nat.address} (public, ${nat.subnet.value})`, ...texts].filter(Boolean).join("; "), ...notes.length ? { undecided: notes.join("; ") } : {} };
+  return { allowed: split.igw, decision: equals(split.igw, dests) ? "allow" : "partial", rule: [...new Set([`${nat.address} (public, ${nat.subnet.value})`, ...texts].filter(Boolean))].join("; "), ...notes.length ? { undecided: notes.join("; ") } : {} };
 }
 function evaluateEgress(ep, p, ports) {
   if (!ep) return absent6;
@@ -4169,15 +4169,30 @@ var AZURE_COLUMNS = [
   { key: "target", label: "Target" },
   { key: "route", label: "Return route" }
 ];
+var EGRESS_COLUMNS = [
+  { key: "source", label: "Source" },
+  { key: "source-security-group", label: "Source SG out" },
+  { key: "source-nacl-outbound", label: "NACL out" },
+  { key: "source-route", label: "Route" },
+  { key: "public-ip", label: "Public IP" },
+  { key: "nat-gateway", label: "NAT gateway" },
+  { key: "target", label: "Internet" },
+  { key: "source-nacl-inbound", label: "NACL in (reply)" }
+];
+var isOutbound = (path) => path.direction === "outbound";
 var isInternet = (path) => path.from === "internet";
-var columnsOf = (path) => path.provider === "gcp" ? path.toType === "google_sql_database_instance" ? GCP_SQL_COLUMNS : GCP_COLUMNS : path.provider === "azure" ? AZURE_COLUMNS : isInternet(path) ? COLUMNS : INTERNAL_COLUMNS;
+var columnsOf = (path) => isOutbound(path) ? EGRESS_COLUMNS : path.provider === "gcp" ? path.toType === "google_sql_database_instance" ? GCP_SQL_COLUMNS : GCP_COLUMNS : path.provider === "azure" ? AZURE_COLUMNS : isInternet(path) ? COLUMNS : INTERNAL_COLUMNS;
 function laneOf(outcome, path) {
   const COLUMNS2 = columnsOf(path);
   if (outcome.verdict === "absent") {
     return { outcome, cells: COLUMNS2.map((c) => ({ state: "absent", resource: c.key === "target" ? path.to : "", rule: "Not in the plan on this side: the plan creates or destroys this resource." })) };
   }
   const cells = COLUMNS2.map((col) => {
+    if (col.key === "source" && isOutbound(path)) return { state: "allow", resource: path.from, rule: "Opens the connection from its private address" };
     if (col.key === "source") return { state: "allow", resource: path.from, rule: sourcesText(outcome.sources, path.family, path.provider) };
+    if (col.key === "target" && isOutbound(path)) {
+      return outcome.verdict === "allowed" ? { state: "allow", resource: "internet", rule: `Reaches ${sourcesText(outcome.sources)} on ${path.protocol}/${path.ports}` } : { state: "not-reached", resource: "internet", rule: outcome.reason };
+    }
     if (col.key === "target") {
       return outcome.verdict === "allowed" ? { state: "allow", resource: path.to, rule: `Reachable on ${path.protocol}/${path.ports}` } : { state: "not-reached", resource: path.to, rule: outcome.reason };
     }
@@ -4199,7 +4214,7 @@ function lanesOf(path) {
   });
   const firstChanged = changed.indexOf(true);
   const reached = (lane) => lane.cells.reduce((last, c, i) => c.state !== "not-reached" && c.state !== "absent" ? i : last, 0);
-  const sg = COLUMNS2.findIndex((c) => c.key === "security-group" || c.key === "firewall" || c.key === "nsg");
+  const sg = COLUMNS2.findIndex((c) => c.key === "security-group" || c.key === "firewall" || c.key === "nsg" || isOutbound(path) && c.key === "source-security-group");
   const risky = path.outageRisk ? after.cells.findIndex((c) => (path.outageRisk ?? []).some((r) => c.resource.split(", ").includes(r) || c.rule.includes(r))) : -1;
   const focus = oneSideAbsent ? sg : firstChanged >= 0 ? firstChanged : risky >= 0 ? risky : Math.max(reached(before), reached(after));
   return { columns: COLUMNS2, before, after, changed, focus };
@@ -4276,6 +4291,7 @@ function baseVerdict(path) {
     return lanes.columns.findIndex((c) => c.key === "security-group" || c.key === "firewall" || c.key === "nsg");
   };
   const from = fromText(path);
+  if (isOutbound(path)) return outboundVerdict(path, port, (i) => causeFrom("after", i), firstChanged >= 0 ? firstChanged : decisive("after"));
   if (path.change === "added" && !isInternet(path)) {
     const cause = causeFrom("after", firstChanged >= 0 ? firstChanged : decisive("after"));
     return {
@@ -4346,6 +4362,37 @@ function baseVerdict(path) {
   }
   const at = stoppedAt(path, "after");
   return { tone: "neutral", title: "Stays blocked", body: `${from === "the internet" ? "The internet" : from} cannot reach ${path.to} on ${port}, before or after this plan${at ? `: it is blocked at the ${at}` : ""}.` };
+}
+function outboundVerdict(path, port, cause, at) {
+  const c = cause(at);
+  const withCause = c ? { cause: c } : {};
+  const dest = (sources) => whoText(sources);
+  switch (path.change) {
+    case "added":
+      return {
+        tone: "warning",
+        title: "Opened to the internet (outbound)",
+        body: `After this plan, ${path.from} can open connections to ${dest(path.after.sources)} on ${port}.`,
+        ...withCause,
+        action: `Outbound access is how stolen data and secrets leave a network. If ${path.from} does not need it, remove the egress rule or narrow its destination to the services it calls.`
+      };
+    case "removed":
+      return {
+        tone: "warning",
+        title: "Cut from the internet (outbound)",
+        body: path.after.verdict === "absent" ? `This plan removes ${path.from}, so its way out on ${port} goes away.` : `After this plan, ${path.from} can no longer open connections to the internet on ${port}.`,
+        ...withCause,
+        action: `If ${path.from} calls an outside service on this port (a package registry, an API, an update server), it can fail after this apply. Check that the cut is intended.`
+      };
+    case "changed":
+      return { tone: "warning", title: "Reaches different addresses (outbound)", body: `${path.from} can still open connections on ${port}. Before: ${dest(path.before.sources)}. After: ${dest(path.after.sources)}.`, ...withCause, action: "Check that the new destinations are the ones you mean to allow." };
+    case "unknown": {
+      const reason = path.after.reason || path.before.reason;
+      return { tone: "warning", title: "Could not decide", body: `vpcdiff could not decide whether ${path.from} can reach the internet on ${port}${reason ? `: ${reason}` : "."}`, action: "Check this path by hand. vpcdiff reports unknown instead of guessing." };
+    }
+    default:
+      return path.after.verdict === "allowed" ? { tone: "neutral", title: "No change", body: `${path.from} can open connections to ${dest(path.after.sources)} on ${port}, before and after this plan.` } : { tone: "neutral", title: "Stays blocked", body: `${path.from} cannot reach the internet on ${port}, before or after this plan.` };
+  }
 }
 function mdCode(value) {
   const text = value.replace(/[\r\n]+/g, " ");
@@ -4455,10 +4502,10 @@ function summaryLine(result) {
   return `${s.added} added, ${s.removed} removed, ${s.changed} changed, ${s.unknown} unknown, ${s.unchanged} unchanged${risk ? `; ${risk} with outage risk` : ""}${weak ? `; ${weak} with weakened TLS` : ""}`;
 }
 var riskLine = (p) => `outage risk: the plan replaces ${(p.outageRisk ?? []).join(", ")} by deleting before creating; traffic on this path can drop during apply (consider create_before_destroy)`;
-function outcomeLine(o, provider) {
+function outcomeLine(o, provider, direction) {
   switch (o.verdict) {
     case "allowed":
-      return `allowed from ${sourcesText(o.sources, void 0, provider)}${o.reason ? ` (also undecided: ${o.reason})` : ""}`;
+      return `allowed ${direction === "outbound" ? "to" : "from"} ${sourcesText(o.sources, void 0, provider)}${o.reason ? ` (also undecided: ${o.reason})` : ""}`;
     case "absent":
       return "resource does not exist";
     default: {
@@ -4475,7 +4522,7 @@ function renderMarkdown(result, opts) {
   if (!paths.length) lines.push("No reachability changes.", "");
   else {
     lines.push("| | Path | Port | Before | After |", "|---|---|---|---|---|");
-    for (const p of paths) lines.push(`| ${ICON[p.change]} ${p.change}${p.outageRisk ? " \u26A0\uFE0F" : ""}${waiverFor(opts.waivers, p) ? " (waived)" : ""} | ${p.from === "internet" ? p.family === "ipv6" ? "internet (IPv6)" : "internet" : code(p.from)} \u2192 ${code(p.to)} | ${p.protocol}/${p.ports} | ${md(outcomeLine(p.before, p.provider))} | ${md(outcomeLine(p.after, p.provider))} |`);
+    for (const p of paths) lines.push(`| ${ICON[p.change]} ${p.change}${p.outageRisk ? " \u26A0\uFE0F" : ""}${waiverFor(opts.waivers, p) ? " (waived)" : ""} | ${p.from === "internet" ? p.family === "ipv6" ? "internet (IPv6)" : "internet" : code(p.from)} \u2192 ${code(p.to)} | ${p.protocol}/${p.ports} | ${md(outcomeLine(p.before, p.provider, p.direction))} | ${md(outcomeLine(p.after, p.provider, p.direction))} |`);
     lines.push("");
     for (const p of paths) {
       const w = waiverFor(opts.waivers, p);
@@ -4528,12 +4575,14 @@ var RULES = [
   { id: "VPCD005", name: "InternetExposureRemoved", short: "The plan closes a path from the internet", full: "After this plan, traffic from the internet no longer reaches this resource on this port. Check that no client still needs it.", level: "note", tags: ["network"] },
   { id: "VPCD006", name: "OutageRisk", short: "Traffic on this path can drop during apply", full: "The plan replaces a resource on an open path by deleting it before it creates the new one. Consider create_before_destroy.", level: "warning", tags: ["reliability", "network"] },
   { id: "VPCD007", name: "TransportClassical", short: "A changed public listener has no post-quantum key exchange", full: "The load balancer listener on this internet path uses classical key exchange only, or no TLS at all. Consider a security policy with PQ in its name, for example ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09.", level: "note", tags: ["security", "cryptography", "post-quantum"] },
-  { id: "VPCD008", name: "TransportWeakened", short: "The plan removes post-quantum key exchange from a public listener", full: "Before the plan, the load balancer listener on this internet path used a security policy with hybrid post-quantum key exchange. After it, it does not. Traffic recorded now can be decrypted later by a quantum computer. Use a policy with PQ in its name.", level: "warning", severity: "5.0", tags: ["security", "cryptography", "post-quantum"] }
+  { id: "VPCD008", name: "TransportWeakened", short: "The plan removes post-quantum key exchange from a public listener", full: "Before the plan, the load balancer listener on this internet path used a security policy with hybrid post-quantum key exchange. After it, it does not. Traffic recorded now can be decrypted later by a quantum computer. Use a policy with PQ in its name.", level: "warning", severity: "5.0", tags: ["security", "cryptography", "post-quantum"] },
+  { id: "VPCD009", name: "OutboundOpened", short: "The plan opens or changes a way out to the internet", full: "After this plan, a resource can open connections to the internet on this port, or to different addresses than before. Outbound access is how stolen data and secrets leave a network. Narrow the egress rule to the services the resource calls.", level: "warning", severity: "5.0", tags: ["security", "network", "egress"] }
 ];
 var RULE_INDEX = new Map(RULES.map((r, i) => [r.id, i]));
 function ruleFor(path, failsAdded) {
   const internet = path.from === "internet";
   if (path.change === "unknown") return "VPCD003";
+  if (path.direction === "outbound" && (path.change === "added" || path.change === "changed")) return "VPCD009";
   if (internet && path.change === "added") return "VPCD001";
   if (internet && path.change === "changed" && failsAdded.has(path.id)) return "VPCD002";
   if (internet && path.change === "removed") return "VPCD005";
@@ -4569,7 +4618,7 @@ function renderSarif(result, opts) {
     });
     const rule = ruleFor(path, failsAdded);
     if (rule) {
-      const parts = [`${v.title}: ${where}.`, v.body, `Before: ${outcomeLine(path.before, path.provider)}.`, `After: ${outcomeLine(path.after, path.provider)}.`];
+      const parts = [`${v.title}: ${where}.`, v.body, `Before: ${outcomeLine(path.before, path.provider, path.direction)}.`, `After: ${outcomeLine(path.after, path.provider, path.direction)}.`];
       if (v.cause) parts.push(`Deciding rule (${v.cause.hop}): ${v.cause.resource}: ${v.cause.rule}.`);
       if (v.action) parts.push(v.action);
       add(rule, parts.join(" "));
@@ -4763,7 +4812,7 @@ async function run2(env) {
     const text = env.readFile(planPath);
     if (text.length > MAX_PLAN_CHARS) throw new PlanError(`the plan is larger than ${MAX_PLAN_CHARS / 1024 / 1024} MB`);
     planJson = JSON.parse(text);
-    result = withoutControls(analyze(planJson));
+    result = withoutControls(analyze(planJson, { egress: input(env, "egress", "false") === "true" }));
   } catch (e) {
     const why = e instanceof SyntaxError ? "the file is not valid JSON" : e instanceof PlanError ? e.message : e.message;
     env.log(`::error::${escape(`vpcdiff: ${planPath}: ${why}`)}`);
