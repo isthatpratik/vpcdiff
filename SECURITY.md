@@ -77,7 +77,7 @@ Check that the Action bundle behind a tag was built by this repository's release
 
 ```sh
 git clone --depth 1 --branch v0.4.0 https://github.com/isthatpratik/vpcdiff
-gh attestation verify vpcdiff/packages/action/dist/index.js -R isthatpratik/vpcdiff
+gh attestation verify vpcdiff/packages/action/dist/index.mjs -R isthatpratik/vpcdiff
 ```
 
 Attestations exist for releases from v0.4.0 on. Pin the Action to a full commit SHA in your

@@ -104,7 +104,7 @@ export function Security() {
               <div className="grid content-start gap-3">
                 <h3 className="text-base font-medium text-litt-fg">The Action bundle behind a tag</h3>
                 <pre className={code}>
-                  <code>{"git clone --depth 1 --branch v0.4.0 \\\n  https://github.com/isthatpratik/vpcdiff\ngh attestation verify \\\n  vpcdiff/packages/action/dist/index.js \\\n  -R isthatpratik/vpcdiff"}</code>
+                  <code>{"git clone --depth 1 --branch v0.4.0 \\\n  https://github.com/isthatpratik/vpcdiff\ngh attestation verify \\\n  vpcdiff/packages/action/dist/index.mjs \\\n  -R isthatpratik/vpcdiff"}</code>
                 </pre>
               </div>
             </div>

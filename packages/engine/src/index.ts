@@ -41,7 +41,7 @@ export const isStackOverflow = (e: unknown): boolean => e instanceof RangeError 
 export * from "./types.js";
 
 /** Version of the engine package. */
-export const ENGINE_VERSION = "0.3.2";
+export const ENGINE_VERSION = "0.4.0";
 
 const PROTOCOLS: Protocol[] = ["tcp", "udp"];
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
