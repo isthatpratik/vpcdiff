@@ -255,6 +255,11 @@ function azOf(s: Resource): Known<string> {
 /** Resource type from an address such as `module.a.aws_vpc.main[0]`. */
 export const typeOf = (address: string): string => address.replace(/\[[^\]]*\]/g, "").split(".").at(-2) ?? "";
 
+/** The subnets an association can name when its subnet_id is one of several instances. */
+const subnetChoice = (refs: Ref[]): string[] => {
+  if (refs.length === 1 && refs[0]?.kind === "unknown" && refs[0].candidates) return refs[0].candidates;
+  return refs.length > 1 && refs.every((r) => r.kind === "resource") ? refs.map((r) => (r as { address: string }).address).toSorted(cmp) : [];
+};
 const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === "number" ? v : typeof v === "string" && /^-?\d+$/.test(v) ? Number(v) : undefined);
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
@@ -453,10 +458,29 @@ export class ModelBuilder {
     // "Associates a subnet in your VPC or an internet gateway or virtual private gateway
     // attached to your VPC with a route table in your VPC."
     // https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_AssociateRouteTable.html
+    const groups = new Map<string, { subnets: string[]; tables: (string | undefined)[] }>();
+    const single = new Set<string>();
     for (const a of this.ofType("aws_route_table_association")) {
       const rt = one(a, "route_table_id", ["aws_route_table"]);
-      const end = one(a, "subnet_id", ["aws_subnet"]) ?? one(a, "gateway_id", IGW);
+      const choice = subnetChoice(resolveRefs(this.snap, a, "subnet_id", ["aws_subnet"], true));
+      if (choice.length > 1) {
+        const g = groups.get(choice.join("\u0000")) ?? { subnets: choice, tables: [] };
+        g.tables.push(rt);
+        groups.set(choice.join("\u0000"), g);
+        continue;
+      }
+      const subnet = one(a, "subnet_id", ["aws_subnet"]);
+      if (subnet) single.add(subnet);
+      const end = subnet ?? one(a, "gateway_id", IGW);
       if (rt && end) link(rt, end);
+    }
+    // N associations that each name one of the same N subnets name every one of them once
+    // ("A subnet can only be associated with one route table at a time"), so one route
+    // table named by all of them is in the VPC of every one of those subnets.
+    // https://docs.aws.amazon.com/vpc/latest/userguide/RouteTables.html
+    for (const g of groups.values()) {
+      const rt = g.tables[0];
+      if (rt && g.tables.length === g.subnets.length && g.tables.every((t) => t === rt) && !g.subnets.some((x) => single.has(x))) for (const x of g.subnets) link(rt, x);
     }
     // GatewayId: "The ID of an internet gateway or virtual private gateway attached to your VPC."
     // https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html
@@ -1612,15 +1636,44 @@ export class ModelBuilder {
   subnetRouteTable(subnet: string, vpc: Vpc): Known<RouteTable> {
     const assoc = new Set<Key>();
     const assocVia: string[] = [];
+    const named = new Set<string>();
+    // Associations whose subnet is one of several (`element(aws_subnet.public[*].id, count.index)`), by candidate set.
+    const groups = new Map<string, { subnets: string[]; members: Resource[] }>();
     for (const a of this.ofType("aws_route_table_association")) {
+      const choice = isNull(a, "subnet_id") ? [] : subnetChoice(resolveRefs(this.snap, a, "subnet_id", "aws_subnet", true));
+      if (choice.length > 1) {
+        const key = choice.join("\u0000");
+        const g = groups.get(key) ?? { subnets: choice, members: [] };
+        g.members.push(a);
+        groups.set(key, g);
+        continue;
+      }
       const s = this.optionalRefTo(a, "subnet_id", "aws_subnet");
       if (!s.ok) return unknown(s.reason);
+      if (s.value) named.add(s.value);
       if (s.value !== subnet) continue;
       const t = this.target(a, "route_table_id");
       if (!t.ok) return unknown(t.reason);
       if (t.value === null) return unknown(`${a.address}: route table is not in this plan`);
       assoc.add(t.value);
       assocVia.push(a.address);
+    }
+    for (const g of [...groups.values()].filter((x) => x.subnets.includes(subnet))) {
+      // A subnet has one route table association at a time, so N associations that each
+      // name one of the same N subnets name every one of them once. When they all name one
+      // route table, each of the N subnets uses it.
+      // "A subnet can only be associated with one route table at a time"
+      // https://docs.aws.amazon.com/vpc/latest/userguide/RouteTables.html
+      const tables = g.members.map((a) => this.target(a, "route_table_id"));
+      const first = tables[0];
+      const same = first?.ok && first.value !== null && tables.every((t) => t.ok && t.value === first.value);
+      if (g.members.length !== g.subnets.length || !same || g.subnets.some((x) => named.has(x))) {
+        // Fall back to trying each candidate (the ambiguous-instance rerun).
+        for (const a of g.members) this.optionalRefTo(a, "subnet_id", "aws_subnet");
+        return unknown(`${subnet}: ${g.members.length} route table associations (${g.members.map((a) => a.address).join(", ")}) each name one of ${g.subnets.length} subnets, and the plan does not say which`);
+      }
+      assoc.add(first.value as Key);
+      assocVia.push(...g.members.map((a) => a.address));
     }
     if (assoc.size > 1) return unknown(`${subnet} has ${assoc.size} route table associations`);
     const explicit = [...assoc][0];
