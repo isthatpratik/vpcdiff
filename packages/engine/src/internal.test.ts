@@ -143,3 +143,17 @@ describe("paths inside the VPC", () => {
     expect(internal(twoTier({ appSg: { id: "sg-app", ingress: [{ ...sgRule(8080, 8080, []), security_groups: ["sg-elsewhere"] }], egress: allOut } }))).toEqual([]);
   });
 });
+
+// Issue #192: a boolean variable that chooses between groups must not make both groups sources.
+describe("rule sources chosen by a variable", () => {
+  it("does not allow web to app when var.c chooses between the web group and another group", () => {
+    const appSg = { id: "sg-app", ingress: [{ ...fromWeb, security_groups: [] }], egress: allOut };
+    const resources = twoTier({ appSg }, [res("aws_security_group", "other", { id: "sg-other", ingress: [], egress: allOut })]).map((r) =>
+      r.type === "aws_security_group" && r.name === "app" ? { ...r, before: null, unknown: { ingress: [{ security_groups: true }] }, config: { ingress: ["var.c", "aws_security_group.web", "aws_security_group.other"] } } : r,
+    );
+    const p = plan(resources) as { variables?: unknown };
+    p.variables = { c: { value: false } };
+    const paths = analyze(p).paths.filter((x) => x.from === "aws_instance.web" && x.to === "aws_instance.app");
+    expect(paths.map((x) => x.after.verdict)).not.toContain("allowed");
+  });
+});

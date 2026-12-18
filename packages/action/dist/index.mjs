@@ -1035,7 +1035,8 @@ function configRefs(plan) {
     const mod = frame.mod;
     for (const r of Array.isArray(mod.resources) ? mod.resources : []) {
       if (!isObj(r) || r.mode !== "managed") continue;
-      const info = { refs: {}, fullRefs: {}, configured: /* @__PURE__ */ new Set(), otherRefs: /* @__PURE__ */ new Set() };
+      const info = { refs: {}, fullRefs: {}, configured: /* @__PURE__ */ new Set(), otherRefs: /* @__PURE__ */ new Set(), selectors: /* @__PURE__ */ new Set() };
+      const plain = /* @__PURE__ */ new Set();
       for (const [attr, expr] of Object.entries(isObj(r.expressions) ? r.expressions : {})) {
         info.configured.add(attr);
         const found = /* @__PURE__ */ new Set();
@@ -1046,11 +1047,16 @@ function configRefs(plan) {
           const m = RESOURCE_BASE.exec(ref);
           if (m) found.add(m[1]);
           if (RESOURCE_REF.test(ref)) full.add(ref);
-          else info.otherRefs.add(attr);
+          else {
+            info.otherRefs.add(attr);
+            if (selector(frame, ref, plan)) info.selectors.add(attr);
+            else plain.add(attr);
+          }
         }
         if (found.size) info.refs[attr] = [...found].sort(cmp);
         if (full.size) info.fullRefs[attr] = [...full].sort(cmp);
       }
+      for (const attr of plain) info.selectors.delete(attr);
       out.set(prefix + String(r.address), info);
     }
     for (const [name, call] of Object.entries(isObj(mod.module_calls) ? mod.module_calls : {})) {
@@ -1060,6 +1066,22 @@ function configRefs(plan) {
   const root = isObj(plan.configuration) ? plan.configuration.root_module : void 0;
   if (isObj(root)) walkModule({ mod: root, prefix: "" }, "");
   return out;
+}
+function selector(frame, ref, plan) {
+  if (ref === "count.index") return true;
+  const name = VARIABLE.exec(ref)?.[1];
+  if (!name || ref !== `var.${name}`) return false;
+  let value;
+  if (frame.parent) {
+    const input2 = frame.parent.inputs[name];
+    const decl = isObj(frame.mod.variables) ? frame.mod.variables[name] : void 0;
+    if (isObj(input2)) value = "constant_value" in input2 && !Array.isArray(input2.references) ? input2.constant_value : void 0;
+    else value = isObj(decl) ? decl.default : void 0;
+  } else {
+    const v = isObj(plan.variables) ? plan.variables[name] : void 0;
+    value = isObj(v) ? v.value : void 0;
+  }
+  return typeof value === "boolean";
 }
 function collect(v, add) {
   if (Array.isArray(v)) v.forEach((x) => collect(x, add));
@@ -1085,7 +1107,7 @@ function parsePlan(input2, pins = /* @__PURE__ */ new Map()) {
     const type = String(rc.type);
     const actions = Array.isArray(rc.change.actions) ? rc.change.actions.map(String) : [];
     const base = stripKeys(address);
-    const info = refs.get(base) ?? { refs: {}, fullRefs: {}, configured: /* @__PURE__ */ new Set(), otherRefs: /* @__PURE__ */ new Set() };
+    const info = refs.get(base) ?? { refs: {}, fullRefs: {}, configured: /* @__PURE__ */ new Set(), otherRefs: /* @__PURE__ */ new Set(), selectors: /* @__PURE__ */ new Set() };
     const sides = [
       [before, rc.change.before, false],
       [after, rc.change.after, rc.change.after_unknown ?? false]
@@ -1097,7 +1119,7 @@ function parsePlan(input2, pins = /* @__PURE__ */ new Map()) {
         const [target, attr] = key.split("\0");
         if (target === address) pinned = { ...pinned, [attr]: [instance] };
       }
-      snap.resources.set(address, { address, type, values, unknown: unknown4, refs: pinned, fullRefs: info.fullRefs, configured: info.configured, otherRefs: info.otherRefs, actions });
+      snap.resources.set(address, { address, type, values, unknown: unknown4, refs: pinned, fullRefs: info.fullRefs, configured: info.configured, otherRefs: info.otherRefs, selectors: info.selectors, actions });
       if (typeof values.id === "string") snap.byId.set(values.id, address);
       const list = snap.instancesOf.get(base) ?? [];
       list.push(address);
@@ -1128,7 +1150,7 @@ function hasUnknown(r, path) {
   return any(u);
 }
 var refOrder = (r) => r.kind === "resource" ? `0${r.address}` : r.kind === "external" ? `1${r.id}` : `2${r.reason}`;
-function resolveRefs(snap, r, attr, targetType) {
+function resolveRefs(snap, r, attr, targetType, single = false) {
   const value = r.values[attr];
   const fail = (reason) => [{ kind: "unknown", reason }];
   if (!isUnknown(r, [attr])) {
@@ -1143,14 +1165,16 @@ function resolveRefs(snap, r, attr, targetType) {
       } else unknownCount++;
     });
     if (!unknownCount) return known4.toSorted((a, b) => cmp(refOrder(a), refOrder(b)));
-    if (r.otherRefs.has(attr)) return fail(`${r.address}: ${attr} uses values that are unknown until apply`);
+    if (r.otherRefs.has(attr) && !r.selectors.has(attr)) return fail(`${r.address}: ${attr} uses values that are unknown until apply`);
     const knownAddresses = new Set(known4.flatMap((k) => k.kind === "resource" ? [stripKeys(k.address)] : []));
     const rest = fromConfig(snap, r, attr, targetType).filter((x) => !(x.kind === "resource" && knownAddresses.has(stripKeys(x.address))));
     if (rest.length !== unknownCount || rest.some((x) => x.kind !== "resource")) return fail(`${r.address}: ${attr} has elements that are unknown until apply and cannot be matched to resources`);
     return [...known4, ...rest].toSorted((a, b) => cmp(refOrder(a), refOrder(b)));
   }
-  if (r.otherRefs.has(attr)) return fail(`${r.address}: ${attr} uses values that are unknown until apply`);
-  return fromConfig(snap, r, attr, targetType).toSorted((a, b) => cmp(refOrder(a), refOrder(b)));
+  if (r.otherRefs.has(attr) && !r.selectors.has(attr)) return fail(`${r.address}: ${attr} uses values that are unknown until apply`);
+  const refs = fromConfig(snap, r, attr, targetType);
+  if (r.selectors.has(attr) && !single && refs.length !== 1) return fail(`${r.address}: ${attr} chooses among ${refs.length} resources when the plan is applied`);
+  return refs.toSorted((a, b) => cmp(refOrder(a), refOrder(b)));
 }
 var ADDRESS = /^((?:module\.[\w-]+(?:\[[^\]]+\])?\.)*)((?:aws|google|azurerm)_\w+\.[\w-]+(?:\[[^\]]+\])?(?:\.\w+)?)$/;
 function localize(from, ref) {
@@ -1172,7 +1196,10 @@ function instanceOf(snap, t) {
 }
 function fromConfig(snap, r, attr, targetType) {
   const types = Array.isArray(targetType) ? targetType : [targetType];
-  const targets = (r.refs[attr] ?? []).filter((a) => types.includes(stripKeys(a).split(".").at(-2) ?? ""));
+  const typeOf2 = (a) => stripKeys(a).split(".").at(-2) ?? "";
+  const other = r.selectors.has(attr) ? (r.refs[attr] ?? []).find((a) => !types.includes(typeOf2(a))) : void 0;
+  if (other) return [{ kind: "unknown", reason: `${r.address}: ${attr} chooses between ${localize(r.address, other)} and other resources when the plan is applied` }];
+  const targets = (r.refs[attr] ?? []).filter((a) => types.includes(typeOf2(a)));
   if (!targets.length) return [{ kind: "unknown", reason: `${r.address}: ${attr} is unknown until apply and has no resource reference` }];
   const refs = targets.map((ref) => {
     const t = localize(r.address, ref);
@@ -1188,7 +1215,7 @@ function fromConfig(snap, r, attr, targetType) {
   });
 }
 function resolveRef(snap, r, attr, targetType) {
-  const refs = resolveRefs(snap, r, attr, targetType);
+  const refs = resolveRefs(snap, r, attr, targetType, true);
   if (refs.length === 1 && refs[0]?.kind === "resource") return refs[0];
   const named = refs.flatMap((x) => x.kind === "resource" ? [x.address] : x.kind === "unknown" && x.candidates ? x.candidates : []);
   if (refs.length && named.length > 1 && refs.every((x) => x.kind === "resource" || x.kind === "unknown" && x.candidates)) {
@@ -1357,7 +1384,7 @@ var ModelBuilder = class {
     const ref = resolveRef(this.snap, r, attr, type);
     if (ref.kind === "resource") return known(ref.address);
     if (ref.kind === "external") return unknown(`${r.address}: ${attr} = ${ref.id} is not managed in this plan`);
-    return unknown(ref.reason);
+    return attr === "vpc_id" ? this.linkedVpc(r, ref.reason) : unknown(ref.reason);
   }
   /** Like refTo, but a known ID outside the plan is `null` (it cannot point at a modeled object). */
   optionalRefTo(r, attr, type) {
@@ -1365,7 +1392,92 @@ var ModelBuilder = class {
     const ref = resolveRef(this.snap, r, attr, type);
     if (ref.kind === "resource") return known(ref.address);
     if (ref.kind === "external") return known(null);
-    return unknown(ref.reason);
+    return attr === "vpc_id" ? this.linkedVpc(r, ref.reason) : unknown(ref.reason);
+  }
+  /** Groups of resources that AWS requires to be in one VPC, with the VPCs they name. Built on first use. */
+  vpcLinks;
+  /**
+   * The VPC of `r` when its own `vpc_id` is unknown, from the resources linked to it
+   * (issue #192, docs/semantics/terraform-plan-json.md "A VPC from linked resources").
+   */
+  linkedVpc(r, reason) {
+    this.vpcLinks ??= this.buildVpcLinks();
+    const vpcs = [...this.vpcLinks.vpcs.get(this.vpcLinks.find(r.address)) ?? []].toSorted(cmp);
+    if (!vpcs.length) return unknown(reason);
+    const name = (v2) => v2.startsWith("external:") ? v2.slice("external:".length) : v2;
+    if (vpcs.length > 1) return unknown(`${reason}; resources that AWS requires to be in one VPC with it are in different VPCs (${vpcs.map(name).join(", ")}), so the plan cannot apply`);
+    const v = vpcs[0];
+    if (v.startsWith("external:")) return unknown(`${reason}; resources linked to it are in ${name(v)}, which is not managed in this plan`);
+    return known(v);
+  }
+  buildVpcLinks() {
+    const parent = /* @__PURE__ */ new Map();
+    const find = (a) => {
+      let x = a;
+      while (parent.has(x) && parent.get(x) !== x) x = parent.get(x);
+      return x;
+    };
+    const link = (a, b) => {
+      for (const x of [a, b]) if (!parent.has(x)) parent.set(x, x);
+      const [ra, rb] = [find(a), find(b)];
+      if (ra !== rb) parent.set(cmp(ra, rb) < 0 ? rb : ra, cmp(ra, rb) < 0 ? ra : rb);
+    };
+    const one = (r, attr, types) => {
+      const refs = resolveRefs(this.snap, r, attr, types);
+      return refs.length === 1 && refs[0]?.kind === "resource" ? refs[0].address : void 0;
+    };
+    const IGW = ["aws_internet_gateway"];
+    for (const a of this.ofType("aws_route_table_association")) {
+      const rt = one(a, "route_table_id", ["aws_route_table"]);
+      const end = one(a, "subnet_id", ["aws_subnet"]) ?? one(a, "gateway_id", IGW);
+      if (rt && end) link(rt, end);
+    }
+    for (const x of this.ofType("aws_route")) {
+      const rt = one(x, "route_table_id", ["aws_route_table"]);
+      const gw = one(x, "gateway_id", IGW);
+      if (rt && gw) link(rt, gw);
+    }
+    for (const t of this.ofType("aws_route_table")) {
+      const gws = /* @__PURE__ */ new Set();
+      for (const route of arr(t.values.route)) {
+        const id = isObj(route) ? str(route.gateway_id) : void 0;
+        const a = id ? this.snap.byId.get(id) : void 0;
+        if (a && this.get(a)?.type === "aws_internet_gateway") gws.add(a);
+      }
+      for (const ref of t.otherRefs.has("route") ? [] : t.refs.route ?? []) {
+        const a = instanceOf(this.snap, localize(t.address, ref));
+        if (a && this.get(a)?.type === "aws_internet_gateway") gws.add(a);
+      }
+      for (const g of gws) link(t.address, g);
+    }
+    const shared = /* @__PURE__ */ new Set();
+    let sharedUnknown = false;
+    for (const a of this.ofType("aws_vpc_security_group_vpc_association")) {
+      const refs = resolveRefs(this.snap, a, "security_group_id", ["aws_security_group"]);
+      for (const ref of refs) if (ref.kind === "resource") shared.add(ref.address);
+      if (!refs.length || refs.some((ref) => ref.kind !== "resource")) sharedUnknown = true;
+    }
+    for (const i of this.ofType("aws_instance")) {
+      const subnet = one(i, "subnet_id", ["aws_subnet"]);
+      if (!subnet) continue;
+      for (const ref of resolveRefs(this.snap, i, "vpc_security_group_ids", ["aws_security_group", "aws_default_security_group"])) {
+        if (ref.kind !== "resource") continue;
+        const g = this.get(ref.address);
+        if (g?.type === "aws_default_security_group" || g?.actions.includes("create") && !sharedUnknown && !shared.has(g.address)) link(subnet, ref.address);
+      }
+    }
+    const vpcs = /* @__PURE__ */ new Map();
+    for (const a of [...parent.keys()].toSorted(cmp)) {
+      const r = this.get(a);
+      if (!r) continue;
+      const refs = resolveRefs(this.snap, r, "vpc_id", ["aws_vpc"]);
+      const ref = refs.length === 1 ? refs[0] : void 0;
+      const v = ref?.kind === "resource" ? ref.address : ref?.kind === "external" ? `external:${ref.id}` : void 0;
+      if (!v) continue;
+      const root = find(a);
+      vpcs.set(root, (vpcs.get(root) ?? /* @__PURE__ */ new Set()).add(v));
+    }
+    return { find, vpcs };
   }
   /**
    * The target key of an attribute that holds the ID of a security group, route table,
@@ -1377,13 +1489,17 @@ var ModelBuilder = class {
     if (isNull(r, attr)) return known(null);
     const v = r.values[attr];
     if (!isUnknown(r, [attr]) && typeof v === "string") return this.keyOfId(v, normalize);
-    if (r.otherRefs.has(attr)) return unknown(`${r.address}: ${attr} uses values that are unknown until apply`);
+    if (r.otherRefs.has(attr) && !r.selectors.has(attr)) return unknown(`${r.address}: ${attr} uses values that are unknown until apply`);
     const bases = /* @__PURE__ */ new Map();
     for (const ref of r.fullRefs[attr] ?? []) {
       const m = /^(.*?aws_\w+\.[\w-]+(?:\[[^\]]+\])?)(?:\.(\w+))?$/.exec(localize(r.address, ref));
       if (!m) continue;
       const base2 = m[1];
+      if (m[2] && bases.get(base2) && bases.get(base2) !== m[2]) return unknown(`${r.address}: ${attr} can be ${base2}.${bases.get(base2)} or ${base2}.${m[2]}`);
       if (m[2] || !bases.has(base2)) bases.set(base2, m[2] ?? bases.get(base2));
+    }
+    if (!r.selectors.has(attr)) {
+      for (const b of [...bases.keys()]) if (!b.endsWith("]") && [...bases.keys()].some((o) => o.startsWith(`${b}[`))) bases.delete(b);
     }
     if (bases.size !== 1) return unknown(`${r.address}: ${attr} is unknown until apply and cannot be matched to one resource`);
     const [base, part] = [...bases.entries()][0];
