@@ -53,7 +53,8 @@ state. The `before` of `resource_changes` is the refreshed state too, so it matc
 ## Gate
 
 Drift does not change `change` or the gate. A path closed by the plan is still `removed`.
-Reports list drift paths first among removed paths, with a warning line, and SARIF gives
+The PR comment and the viewer list such a path before other closed paths, with a warning
+line, and SARIF gives
 rule VPCD010 (warning) for "closes a path opened outside Terraform".
 
 ## Limits

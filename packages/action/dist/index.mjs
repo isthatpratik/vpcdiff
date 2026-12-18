@@ -1100,33 +1100,41 @@ function parsePlan(input2, pins = /* @__PURE__ */ new Map()) {
   const refs = configRefs(input2);
   const before = { side: "before", resources: /* @__PURE__ */ new Map(), byId: /* @__PURE__ */ new Map(), instancesOf: /* @__PURE__ */ new Map(), ambiguous: /* @__PURE__ */ new Map() };
   const after = { side: "after", resources: /* @__PURE__ */ new Map(), byId: /* @__PURE__ */ new Map(), instancesOf: /* @__PURE__ */ new Map(), ambiguous: /* @__PURE__ */ new Map() };
-  const changes = input2.resource_changes.filter(isObj).toSorted((a, b) => cmp(String(a.address), String(b.address)));
-  for (const rc of changes) {
-    if (rc.mode !== "managed" || !isObj(rc.change)) continue;
+  const add = (snap, rc, values, unknown4) => {
+    if (!isObj(values)) return;
     const address = String(rc.address);
-    const type = String(rc.type);
-    const actions = Array.isArray(rc.change.actions) ? rc.change.actions.map(String) : [];
     const base = stripKeys(address);
     const info = refs.get(base) ?? { refs: {}, fullRefs: {}, configured: /* @__PURE__ */ new Set(), otherRefs: /* @__PURE__ */ new Set(), selectors: /* @__PURE__ */ new Set() };
-    const sides = [
-      [before, rc.change.before, false],
-      [after, rc.change.after, rc.change.after_unknown ?? false]
-    ];
-    for (const [snap, values, unknown4] of sides) {
-      if (!isObj(values)) continue;
-      let pinned = info.refs;
-      for (const [key, instance] of pins) {
-        const [target, attr] = key.split("\0");
-        if (target === address) pinned = { ...pinned, [attr]: [instance] };
-      }
-      snap.resources.set(address, { address, type, values, unknown: unknown4, refs: pinned, fullRefs: info.fullRefs, configured: info.configured, otherRefs: info.otherRefs, selectors: info.selectors, actions });
-      if (typeof values.id === "string") snap.byId.set(values.id, address);
-      const list = snap.instancesOf.get(base) ?? [];
-      list.push(address);
-      snap.instancesOf.set(base, list);
+    let pinned = info.refs;
+    for (const [key, instance] of pins) {
+      const [target, attr] = key.split("\0");
+      if (target === address) pinned = { ...pinned, [attr]: [instance] };
     }
+    const actions = isObj(rc.change) && Array.isArray(rc.change.actions) ? rc.change.actions.map(String) : [];
+    snap.resources.set(address, { address, type: String(rc.type), values, unknown: unknown4, refs: pinned, fullRefs: info.fullRefs, configured: info.configured, otherRefs: info.otherRefs, selectors: info.selectors, actions });
+    if (typeof values.id === "string") snap.byId.set(values.id, address);
+    const list = snap.instancesOf.get(base) ?? [];
+    list.push(address);
+    snap.instancesOf.set(base, list);
+  };
+  const managed = (list) => (Array.isArray(list) ? list : []).filter((rc) => isObj(rc) && rc.mode === "managed" && isObj(rc.change)).toSorted((a, b) => cmp(String(a.address), String(b.address)));
+  const changes = managed(input2.resource_changes);
+  for (const rc of changes) {
+    add(before, rc, rc.change.before, false);
+    add(after, rc, rc.change.after, rc.change.after_unknown ?? false);
   }
-  return { before, after };
+  const drift = managed(input2.resource_drift);
+  if (!drift.length) return { before, after };
+  const recorded = { side: "before", resources: /* @__PURE__ */ new Map(), byId: /* @__PURE__ */ new Map(), instancesOf: /* @__PURE__ */ new Map(), ambiguous: /* @__PURE__ */ new Map() };
+  const keyOf = (rc) => `${String(rc.address)}\0${typeof rc.deposed === "string" ? rc.deposed : ""}`;
+  const saved = new Map(drift.map((rc) => [keyOf(rc), rc]));
+  for (const rc of changes) {
+    const d = saved.get(keyOf(rc));
+    saved.delete(keyOf(rc));
+    add(recorded, d ?? rc, (d ?? rc).change.before, false);
+  }
+  for (const rc of saved.values()) add(recorded, rc, rc.change.before, false);
+  return { before, after, recorded };
 }
 function isUnknown(r, path) {
   let u = r.unknown;
@@ -4053,9 +4061,11 @@ function run(plan, budget, pins) {
     if (budget.paths > budget.maxPaths) throw new PlanError(`The plan has more than ${budget.maxPaths.toLocaleString("en-US")} paths to report. Split the plan, or narrow the security group rules that connect so many resources.`);
     return out;
   };
-  const { before, after } = parsePlan(plan, pins);
+  const { before, after, recorded } = parsePlan(plan, pins);
   const epBefore = endpointsOf(before, budget.egress);
   const epAfter = endpointsOf(after, budget.egress);
+  const epSaved = recorded ? endpointsOf(recorded, budget.egress) : void 0;
+  const savedCuts = (address, f) => (epSaved?.get(address) ?? []).flatMap(f);
   const addresses = [.../* @__PURE__ */ new Set([...epBefore.keys(), ...epAfter.keys()])].toSorted(cmp);
   const paths = [];
   for (const address of addresses) {
@@ -4069,8 +4079,10 @@ function run(plan, budget, pins) {
         toType: (a ?? b)?.[0]?.type ?? "",
         candidates: (p) => union(unionOf(b, (e) => exposedPorts(e, p)), unionOf(a, (e) => exposedPorts(e, p))),
         cuts: [...(b ?? []).flatMap(portCuts), ...(a ?? []).flatMap(portCuts)],
+        recordedCuts: savedCuts(address, portCuts),
         before: (p, seg) => evaluateAll(b, p, seg),
         after: (p, seg) => evaluateAll(a, p, seg),
+        ...epSaved ? { recorded: (p, seg) => evaluateAll(epSaved.get(address), p, seg) } : {},
         risk: () => deleteFirst(a, after)
       })
     );
@@ -4088,8 +4100,10 @@ function run(plan, budget, pins) {
         toType: (a ?? b)?.[0]?.type ?? "",
         candidates: (p) => union(ports6(b, p), ports6(a, p)),
         cuts: [...(b ?? []).flatMap(portCuts), ...(a ?? []).flatMap(portCuts)],
+        recordedCuts: savedCuts(address, portCuts),
         before: (p, seg) => evaluateAll6(b, p, seg),
         after: (p, seg) => evaluateAll6(a, p, seg),
+        ...epSaved ? { recorded: (p, seg) => evaluateAll6(epSaved.get(address), p, seg) } : {},
         risk: () => deleteFirst(a, after)
       })
     );
@@ -4113,8 +4127,10 @@ function run(plan, budget, pins) {
           toType: (ta ?? tb)?.[0]?.type ?? "",
           candidates: refs,
           cuts: [...fb ?? [], ...fa ?? [], ...tb ?? [], ...ta ?? []].flatMap(internalCuts),
+          recordedCuts: [...epSaved?.get(from) ?? [], ...epSaved?.get(to) ?? []].flatMap(internalCuts),
           before: (p, seg) => evaluatePairs(fb, tb, p, seg),
           after: (p, seg) => evaluatePairs(fa, ta, p, seg),
+          ...epSaved ? { recorded: (p, seg) => evaluatePairs(epSaved.get(from), epSaved.get(to), p, seg) } : {},
           risk: () => [.../* @__PURE__ */ new Set([...deleteFirst(fa, after, false), ...deleteFirst(ta, after, false)])].toSorted(cmp)
         })
       );
@@ -4134,8 +4150,10 @@ function run(plan, budget, pins) {
           toType: "internet",
           candidates: (p) => [...b ?? [], ...a ?? []].map((e) => egressPorts(e, p)).reduce(union, []),
           cuts: [...b ?? [], ...a ?? []].flatMap(egressCuts),
+          recordedCuts: (epSaved?.get(address) ?? []).flatMap(egressCuts),
           before: (p, seg) => evaluateEgressAll(b, p, seg),
           after: (p, seg) => evaluateEgressAll(a, p, seg),
+          ...epSaved ? { recorded: (p, seg) => evaluateEgressAll(epSaved.get(address), p, seg) } : {},
           risk: () => []
         })
       );
@@ -4144,6 +4162,7 @@ function run(plan, budget, pins) {
   const vmsOf = (snap) => new Map(new GcpModel(snap).vms().map((v) => [v.address, v]));
   const vmBefore = vmsOf(before);
   const vmAfter = vmsOf(after);
+  const vmSaved = recorded ? vmsOf(recorded) : void 0;
   for (const address of [.../* @__PURE__ */ new Set([...vmBefore.keys(), ...vmAfter.keys()])].toSorted(cmp)) {
     const b = vmBefore.get(address);
     const a = vmAfter.get(address);
@@ -4156,8 +4175,10 @@ function run(plan, budget, pins) {
         toType: (a ?? b)?.type ?? "",
         candidates: (p) => union(gcpExposed(b, p), gcpExposed(a, p)),
         cuts: [...gcpCuts(b), ...gcpCuts(a)],
+        recordedCuts: vmSaved ? gcpCuts(vmSaved.get(address)) : [],
         before: (p, seg) => evaluateGcp(b, p, seg),
         after: (p, seg) => evaluateGcp(a, p, seg),
+        ...vmSaved ? { recorded: (p, seg) => evaluateGcp(vmSaved.get(address), p, seg) } : {},
         risk: () => []
       })
     );
@@ -4165,6 +4186,7 @@ function run(plan, budget, pins) {
   const azOf2 = (snap) => new Map(new AzureModel(snap).vms().map((v) => [v.address, v]));
   const azBefore = azOf2(before);
   const azAfter = azOf2(after);
+  const azSaved = recorded ? azOf2(recorded) : void 0;
   for (const address of [.../* @__PURE__ */ new Set([...azBefore.keys(), ...azAfter.keys()])].toSorted(cmp)) {
     const b = azBefore.get(address);
     const a = azAfter.get(address);
@@ -4177,8 +4199,10 @@ function run(plan, budget, pins) {
         toType: (a ?? b)?.type ?? "",
         candidates: (p) => union(azureExposed(b, p), azureExposed(a, p)),
         cuts: [...azureCuts(b), ...azureCuts(a)],
+        recordedCuts: azSaved ? azureCuts(azSaved.get(address)) : [],
         before: (p, seg) => evaluateAzure(b, p, seg),
         after: (p, seg) => evaluateAzure(a, p, seg),
+        ...azSaved ? { recorded: (p, seg) => evaluateAzure(azSaved.get(address), p, seg) } : {},
         risk: () => []
       })
     );
@@ -4224,17 +4248,45 @@ function pathsWithin(spec, budget) {
       if (!run3) return;
       const ports = formatPorts([run3.ports]);
       const risk = run3.before.verdict === "allowed" && run3.after.verdict === "allowed" ? spec.risk() : [];
-      out.push({ id: `${spec.id}:${p}:${ports}`, from: spec.from, ...spec.fromType !== void 0 ? { fromType: spec.fromType } : {}, ...spec.direction ? { direction: spec.direction } : {}, ...spec.family ? { family: spec.family } : {}, ...spec.provider ? { provider: spec.provider } : {}, to: spec.to, toType: spec.toType, protocol: p, ports, change: changeOf(run3.before, run3.after), before: run3.before, after: run3.after, ...risk.length ? { outageRisk: risk } : {} });
+      const drift = run3.drift ? { drift: { verdict: run3.drift.verdict, sources: run3.drift.sources } } : {};
+      out.push({ id: `${spec.id}:${p}:${ports}`, from: spec.from, ...spec.fromType !== void 0 ? { fromType: spec.fromType } : {}, ...spec.direction ? { direction: spec.direction } : {}, ...spec.family ? { family: spec.family } : {}, ...spec.provider ? { provider: spec.provider } : {}, to: spec.to, toType: spec.toType, protocol: p, ports, change: changeOf(run3.before, run3.after), before: run3.before, after: run3.after, ...drift, ...risk.length ? { outageRisk: risk } : {} });
       run3 = void 0;
     };
-    for (const seg of segment(spec.candidates(p), spec.cuts)) {
+    const check = () => {
       if (++budget.segments > budget.maxSegments) throw new PlanError(`The plan needs more than ${budget.maxSegments.toLocaleString("en-US")} port checks. A security group or network ACL has far more rules than AWS allows; reduce them.`);
+    };
+    const driftOf = (seg, ob) => {
+      const or = spec.recorded?.(p, seg);
+      return or && (or.verdict !== ob.verdict || ob.verdict === "allowed" && JSON.stringify(or.sources) !== JSON.stringify(ob.sources)) ? or : void 0;
+    };
+    for (const seg of segment(spec.candidates(p), spec.cuts)) {
+      check();
       const ob = spec.before(p, seg);
       const oa = spec.after(p, seg);
-      if (run3 && run3.ports[1] + 1 === seg[0] && JSON.stringify([run3.before, run3.after]) === JSON.stringify([ob, oa])) run3.ports = [run3.ports[0], seg[1]];
-      else {
-        flush();
-        run3 = { ports: seg, before: ob, after: oa };
+      let parts = [{ seg, ob, oa }];
+      if (spec.recorded) {
+        const subs = segment([seg], spec.recordedCuts ?? []);
+        const ods = subs.map((sub, i) => {
+          if (i > 0) check();
+          return driftOf(sub, subs.length === 1 ? ob : spec.before(p, sub));
+        });
+        if (ods.some(Boolean)) {
+          parts = [];
+          subs.forEach((sub, i) => {
+            const od = ods[i];
+            const last = parts.at(-1);
+            if (last && JSON.stringify([last.od?.verdict, last.od?.sources]) === JSON.stringify([od?.verdict, od?.sources])) last.seg = [last.seg[0], sub[1]];
+            else parts.push({ seg: sub, ob, oa, ...od ? { od } : {} });
+          });
+          if (parts.length > 1) parts = parts.map((x) => ({ ...x, ob: spec.before(p, x.seg), oa: spec.after(p, x.seg) }));
+        }
+      }
+      for (const x of parts) {
+        if (run3 && run3.ports[1] + 1 === x.seg[0] && JSON.stringify([run3.before, run3.after, run3.drift?.verdict, run3.drift?.sources]) === JSON.stringify([x.ob, x.oa, x.od?.verdict, x.od?.sources])) run3.ports = [run3.ports[0], x.seg[1]];
+        else {
+          flush();
+          run3 = { ports: x.seg, before: x.ob, after: x.oa, ...x.od ? { drift: x.od } : {} };
+        }
       }
     }
     flush();
@@ -4585,6 +4637,26 @@ function transportLine(path) {
   if (!b || !transportChanged(path)) return `TLS: ${sideText(a)}`;
   return `TLS ${transportWeakened(path) ? "weakened" : "changed"}: ${sideText(b)} before, ${sideText(a)} after`;
 }
+function driftKind(path) {
+  const d = path.drift;
+  if (!d) return void 0;
+  if (path.before.verdict === "allowed" && d.verdict !== "allowed") return "opened";
+  if (d.verdict === "allowed" && path.before.verdict !== "allowed") return "closed";
+  return "changed";
+}
+function driftReverted(path) {
+  return driftKind(path) === "opened" && path.after.verdict !== "allowed";
+}
+function driftLine(path) {
+  const kind = driftKind(path);
+  if (!kind) return void 0;
+  if (kind === "opened") {
+    return driftReverted(path) ? "This path was opened outside Terraform (it is not in the saved state), and this plan closes it. Something may depend on it, for example an emergency fix made in the console. Check before you apply, or add it to the configuration." : "This path was opened outside Terraform (it is not in the saved state), and this plan keeps it.";
+  }
+  if (kind === "closed") return path.after.verdict === "allowed" ? "This path was closed outside Terraform, and this plan opens it again." : "This path was closed outside Terraform.";
+  const d = path.drift;
+  return `A change outside Terraform changed this path: the saved state gives ${d.verdict}${d.verdict === "allowed" ? ` ${path.direction === "outbound" ? "to" : "from"} ${d.sources.join(", ")}` : ""}.`;
+}
 
 // ../cli/src/waivers.ts
 var WaiverError = class extends Error {
@@ -4650,13 +4722,14 @@ var ORDER = ["added", "removed", "changed", "unknown", "unchanged"];
 var ICON = { added: "\u{1F534}", removed: "\u{1F7E2}", changed: "\u{1F7E0}", unknown: "\u26AA", unchanged: "\xB7" };
 var waivedLine = (w) => `waived until ${w.expires} by ${w.owner}: ${w.reason}`;
 function visiblePaths(result, opts) {
-  return result.paths.filter((p) => opts.all || p.change !== "unchanged" || p.outageRisk || transportChanged(p)).toSorted((a, b) => ORDER.indexOf(a.change) - ORDER.indexOf(b.change) || a.id.localeCompare(b.id));
+  return result.paths.filter((p) => opts.all || p.change !== "unchanged" || p.outageRisk || transportChanged(p) || p.drift).toSorted((a, b) => ORDER.indexOf(a.change) - ORDER.indexOf(b.change) || a.id.localeCompare(b.id));
 }
 function summaryLine(result) {
   const s = result.summary;
   const risk = result.paths.filter((p) => p.outageRisk).length;
   const weak = result.paths.filter((p) => transportWeakened(p)).length;
-  return `${s.added} added, ${s.removed} removed, ${s.changed} changed, ${s.unknown} unknown, ${s.unchanged} unchanged${risk ? `; ${risk} with outage risk` : ""}${weak ? `; ${weak} with weakened TLS` : ""}`;
+  const reverted = result.paths.filter((p) => driftReverted(p)).length;
+  return `${s.added} added, ${s.removed} removed, ${s.changed} changed, ${s.unknown} unknown, ${s.unchanged} unchanged${risk ? `; ${risk} with outage risk` : ""}${weak ? `; ${weak} with weakened TLS` : ""}${reverted ? `; ${reverted} opened outside Terraform and closed by this plan` : ""}`;
 }
 var riskLine = (p) => `outage risk: the plan replaces ${(p.outageRisk ?? []).join(", ")} by deleting before creating; traffic on this path can drop during apply (consider create_before_destroy)`;
 function outcomeLine(o, provider, direction) {
@@ -4679,13 +4752,17 @@ function renderMarkdown(result, opts) {
   if (!paths.length) lines.push("No reachability changes.", "");
   else {
     lines.push("| | Path | Port | Before | After |", "|---|---|---|---|---|");
-    for (const p of paths) lines.push(`| ${ICON[p.change]} ${p.change}${p.outageRisk ? " \u26A0\uFE0F" : ""}${waiverFor(opts.waivers, p) ? " (waived)" : ""} | ${p.from === "internet" ? p.family === "ipv6" ? "internet (IPv6)" : "internet" : code(p.from)} \u2192 ${code(p.to)} | ${p.protocol}/${p.ports} | ${md(outcomeLine(p.before, p.provider, p.direction))} | ${md(outcomeLine(p.after, p.provider, p.direction))} |`);
+    for (const p of paths) lines.push(`| ${ICON[p.change]} ${p.change}${p.outageRisk || driftReverted(p) ? " \u26A0\uFE0F" : ""}${waiverFor(opts.waivers, p) ? " (waived)" : ""} | ${p.from === "internet" ? p.family === "ipv6" ? "internet (IPv6)" : "internet" : code(p.from)} \u2192 ${code(p.to)} | ${p.protocol}/${p.ports} | ${md(outcomeLine(p.before, p.provider, p.direction))} | ${md(outcomeLine(p.after, p.provider, p.direction))} |`);
     lines.push("");
     for (const p of paths) {
       const w = waiverFor(opts.waivers, p);
       if (w) lines.push(`> Waived: ${p.from === "internet" ? "" : `${code(p.from)} \u2192 `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(waivedLine(w))}`, "");
     }
     for (const p of paths.filter((x) => x.outageRisk)) lines.push(`> \u26A0\uFE0F ${p.from === "internet" ? "" : `${code(p.from)} \u2192 `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(riskLine(p))}`, "");
+    for (const p of paths) {
+      const drift = driftLine(p);
+      if (drift) lines.push(`> ${driftReverted(p) ? "\u26A0\uFE0F " : ""}${p.from === "internet" ? "" : `${code(p.from)} \u2192 `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(drift)}`, "");
+    }
     for (const p of paths) {
       const tls = transportLine(p);
       if (tls) lines.push(`> ${transportWeakened(p) ? "\u26A0\uFE0F " : "\u{1F512} "}${code(p.to)} ${p.protocol}/${p.ports}: ${md(tls)}`, "");
@@ -4733,6 +4810,7 @@ var RULES = [
   { id: "VPCD006", name: "OutageRisk", short: "Traffic on this path can drop during apply", full: "The plan replaces a resource on an open path by deleting it before it creates the new one. Consider create_before_destroy.", level: "warning", tags: ["reliability", "network"] },
   { id: "VPCD007", name: "TransportClassical", short: "A changed public listener has no post-quantum key exchange", full: "The load balancer listener on this internet path uses classical key exchange only, or no TLS at all. Consider a security policy with PQ in its name, for example ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09.", level: "note", tags: ["security", "cryptography", "post-quantum"] },
   { id: "VPCD008", name: "TransportWeakened", short: "The plan removes post-quantum key exchange from a public listener", full: "Before the plan, the load balancer listener on this internet path used a security policy with hybrid post-quantum key exchange. After it, it does not. Traffic recorded now can be decrypted later by a quantum computer. Use a policy with PQ in its name.", level: "warning", severity: "5.0", tags: ["security", "cryptography", "post-quantum"] },
+  { id: "VPCD010", name: "DriftReverted", short: "The plan closes a path that was opened outside Terraform", full: "Before the plan, AWS has this path open, but the state Terraform saved does not: someone opened it outside Terraform, for example an emergency fix in the console. Applying the plan closes it, and whatever depends on it can break. Check with the owner, then add the rule to the configuration or accept the change.", level: "warning", severity: "5.0", tags: ["reliability", "network", "drift"] },
   { id: "VPCD009", name: "OutboundOpened", short: "The plan opens or changes a way out to the internet", full: "After this plan, a resource can open connections to the internet on this port, or to different addresses than before. Outbound access is how stolen data and secrets leave a network. Narrow the egress rule to the services the resource calls.", level: "warning", severity: "5.0", tags: ["security", "network", "egress"] }
 ];
 var RULE_INDEX = new Map(RULES.map((r, i) => [r.id, i]));
@@ -4780,6 +4858,7 @@ function renderSarif(result, opts) {
       if (v.action) parts.push(v.action);
       add(rule, parts.join(" "));
     }
+    if (driftReverted(path)) add("VPCD010", `Opened outside Terraform and closed by this plan: ${where}. ${driftLine(path) ?? ""}`);
     if (path.outageRisk?.length) add("VPCD006", `Outage risk: ${where}. The plan replaces ${path.outageRisk.join(", ")} by deleting before creating.`);
     const tls = path.transport?.after;
     if (tls && path.after.verdict === "allowed") {
