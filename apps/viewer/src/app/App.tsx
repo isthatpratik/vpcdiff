@@ -14,7 +14,7 @@ import { Loading, Skeleton } from "@/components/litt/states";
 import { Tooltip, TooltipProvider } from "@/components/litt/tooltip";
 import { analyzeInWorker } from "../engine.ts";
 import { EXAMPLES } from "../examples.ts";
-import { CHANGE_HELP, changeWords, HOP_HELP, hopHelp, pathMarkdown, planMarkdown, planVerdict, portLabel, SCOPE, serviceOf, severityOf, verdictOf, type Tone, sourcesText, KEY_EXCHANGE_TEXT, transportChanged } from "@vpcdiff/engine/explain";
+import { CHANGE_HELP, changeWords, HOP_HELP, hopHelp, pathMarkdown, planMarkdown, planVerdict, portLabel, SCOPE, serviceOf, severityOf, verdictOf, type Tone, sourcesText, KEY_EXCHANGE_TEXT, transportChanged, driftLine, driftReverted } from "@vpcdiff/engine/explain";
 import { announce, Announcer, CopyButton } from "./copy.tsx";
 import { waiverEntry, WAIVER_DAYS } from "./waiver.ts";
 import { outboundCount, withoutOutbound } from "./outbound.ts";
@@ -423,12 +423,12 @@ function OutboundSwitch(props: WorkspaceProps) {
 function Workspace({ name, result, sha256: hash, initialPath, outbound }: WorkspaceProps & { outbound?: { on: boolean; count: number; toggle: () => void } | undefined }) {
   const remembered = initialPath ? result.paths.find((p) => p.id === initialPath) : undefined;
   // A remembered path that the Changes view hides opens with All, so it stays open.
-  const [filter, setFilter] = useState<Filter>(remembered && remembered.change === "unchanged" && !remembered.outageRisk?.length && !transportChanged(remembered) ? "all" : "changes");
+  const [filter, setFilter] = useState<Filter>(remembered && remembered.change === "unchanged" && !remembered.outageRisk?.length && !transportChanged(remembered) && !remembered.drift ? "all" : "changes");
   const [query, setQuery] = useState("");
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return result.paths
-      .filter((p) => (filter === "all" ? true : filter === "changes" ? p.change !== "unchanged" || p.outageRisk || transportChanged(p) : filter === "risk" ? p.outageRisk?.length : p.change === filter))
+      .filter((p) => (filter === "all" ? true : filter === "changes" ? p.change !== "unchanged" || p.outageRisk || transportChanged(p) || p.drift : filter === "risk" ? p.outageRisk?.length : p.change === filter))
       .filter((p) => !q || [p.from, p.to, p.toType, `${p.protocol}/${p.ports}`, serviceOf(p.ports) ?? "", ...sourcesOf(p)].some((s) => s.toLowerCase().includes(q)))
       .toSorted((a, b) => severityOf(a) - severityOf(b) || (a.id < b.id ? -1 : 1));
   }, [result, filter, query]);
@@ -463,7 +463,7 @@ function Workspace({ name, result, sha256: hash, initialPath, outbound }: Worksp
     if (opening) setLastOpened(id);
     else if (lastOpened === id) setLastOpened([...openIds].find((x) => x !== id));
   };
-  const unchanged = result.paths.filter((p) => p.change === "unchanged" && !p.outageRisk && !transportChanged(p)).length;
+  const unchanged = result.paths.filter((p) => p.change === "unchanged" && !p.outageRisk && !transportChanged(p) && !p.drift).length;
   const risky = result.paths.filter((p) => p.outageRisk?.length).length;
   const list = useRef<HTMLUListElement>(null);
   const [notesOpen, setNotesOpen] = useState("");
@@ -691,7 +691,25 @@ function unchangedLabel(path: Path): string {
   if (path.outageRisk?.length) return "Outage risk";
   if (transportWeakened(path)) return "TLS weakened";
   if (transportChanged(path)) return "TLS changed";
+  if (path.drift) return "Changed outside Terraform";
   return "No change";
+}
+
+/** A change made outside Terraform on this path (docs/semantics/drift.md, ADR 0014). */
+function DriftPanel({ path }: { path: Path }) {
+  const line = driftLine(path);
+  if (!line) return null;
+  const reverted = driftReverted(path);
+  return (
+    <section aria-labelledby={`drift-${path.id}`} className="grid gap-2 rounded-xl border border-litt-line p-5">
+      <h3 id={`drift-${path.id}`} className="flex items-center gap-2 text-litt-small font-medium text-litt-fg">
+        <GitBranchIcon aria-hidden="true" className="size-3.5 text-litt-fg-subtle" />
+        Outside Terraform
+        {reverted && <span className="rounded-[4px] border border-litt-line px-1.5 text-litt-caption font-normal text-litt-warning">closed by this plan</span>}
+      </h3>
+      <p className="max-w-[68ch] text-litt-small leading-relaxed text-litt-fg-muted">{line}</p>
+    </section>
+  );
 }
 
 /** The listener's TLS on this path, before and after (docs/semantics/transport.md). */
@@ -1042,6 +1060,7 @@ function PathBody({ path }: { path: Path }) {
           <span className="text-litt-small md:hidden">{changeWords(path)}</span>
         </p>
         <VerdictPanel path={path} />
+        {path.drift && <DriftPanel path={path} />}
         {path.transport && <TransportPanel path={path} />}
 
         {/* One evidence panel: the strip at a glance, then the hops in full. */}

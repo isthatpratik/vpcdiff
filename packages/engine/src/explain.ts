@@ -159,7 +159,8 @@ const CHANGE_RANK: Record<Path["change"], number> = { added: 0, unknown: 1, chan
  * addresses, and admin or database ports before others.
  */
 export function severityOf(path: Path): number {
-  const rank = path.change === "unchanged" && path.outageRisk?.length ? 3 : CHANGE_RANK[path.change];
+  // Closing a path that someone opened outside Terraform can break what depends on it.
+  const rank = driftReverted(path) ? 3 : path.change === "unchanged" && path.outageRisk?.length ? 3 : CHANGE_RANK[path.change];
   const sources = path.after.verdict === "allowed" ? path.after.sources : path.before.sources;
   const wide = sources.includes("internet") ? 0 : 1;
   // Inside the VPC, a path the plan cuts can break the application, so it ranks with the opened ones.
@@ -405,6 +406,7 @@ export function planVerdict(result: Result): PlanVerdict {
   const outCut = count((p) => p.change === "removed" && isOutbound(p));
   const changedIn = count((p) => p.change === "changed" && !isOutbound(p));
   const weakTls = count((p) => transportWeakened(p));
+  const reverted = count((p) => driftReverted(p));
   if (opened) {
     const wide = count((p) => p.change === "added" && p.after.sources.includes("internet"));
     const families = new Set(result.paths.filter((p) => p.change === "added" && p.after.sources.includes("internet")).map((p) => p.family ?? "ipv4"));
@@ -412,8 +414,9 @@ export function planVerdict(result: Result): PlanVerdict {
     return { tone: "danger", title: "Fix before merge", detail: wide ? `${plural(wide, "path opens", "paths open")} to ${any}` : `${plural(opened, "path opens", "paths open")} to some addresses` };
   }
   if (s.unknown) return { tone: "warning", title: "Check by hand", detail: `vpcdiff could not decide ${plural(s.unknown, "path", "paths")}` };
-  if (risky || s.changed || openedInside || cutInside || weakTls || outOpened || outCut) {
+  if (risky || s.changed || openedInside || cutInside || weakTls || outOpened || outCut || reverted) {
     const parts = [
+      reverted ? `${plural(reverted, "path opened outside Terraform closes", "paths opened outside Terraform close")}` : "",
       cutInside ? `${plural(cutInside, "path", "paths")} inside the VPC ${cutInside === 1 ? "is" : "are"} cut` : "",
       openedInside ? `${plural(openedInside, "path opens", "paths open")} inside the VPC` : "",
       risky ? plural(risky, "outage risk", "outage risks") : "",
@@ -443,6 +446,8 @@ export function pathMarkdown(path: Path): string {
   if (v.snippet) lines.push("", "```hcl", v.snippet, "```");
   const tls = transportLine(path);
   if (tls) lines.push("", mdText(tls));
+  const drift = driftLine(path);
+  if (drift) lines.push("", `${driftReverted(path) ? "**Changed outside Terraform:** " : ""}${mdText(drift)}`);
   return lines.join("\n");
 }
 
@@ -460,7 +465,7 @@ export function planMarkdown(name: string, result: Result, meta?: { version?: st
   const pv = planVerdict(result);
   const out = [`### vpcdiff · ${mdText(name)}`, "", `**${pv.title}:** ${pv.detail}.`, "", `${s.added} opened · ${s.removed} closed · ${s.changed} changed · ${s.unknown} unknown${risky ? ` · ${risky} outage risk` : ""}`, "", `Scope: ${SCOPE}.${result.notes.length ? ` ${result.notes.length} not modeled yet (listed below).` : ""}`];
   const items = result.paths
-    .filter((p) => p.change !== "unchanged" || p.outageRisk?.length || transportChanged(p))
+    .filter((p) => p.change !== "unchanged" || p.outageRisk?.length || transportChanged(p) || p.drift)
     .toSorted((a, b) => severityOf(a) - severityOf(b) || (a.id < b.id ? -1 : 1))
     .map((p) => {
       const [, ...rest] = pathMarkdown(p).split("\n");
@@ -503,4 +508,34 @@ export function transportLine(path: Pick<Path, "transport">): string | undefined
   if (!a) return b ? `TLS before the plan: ${sideText(b)}` : undefined;
   if (!b || !transportChanged(path)) return `TLS: ${sideText(a)}`;
   return `TLS ${transportWeakened(path) ? "weakened" : "changed"}: ${sideText(b)} before, ${sideText(a)} after`;
+}
+
+/* ---- Changes outside Terraform (docs/semantics/drift.md, ADR 0014) ---- */
+
+/** How a change made outside Terraform moved a path: opened, closed, or changed it. */
+export function driftKind(path: Pick<Path, "drift" | "before">): "opened" | "closed" | "changed" | undefined {
+  const d = path.drift;
+  if (!d) return undefined;
+  if (path.before.verdict === "allowed" && d.verdict !== "allowed") return "opened";
+  if (d.verdict === "allowed" && path.before.verdict !== "allowed") return "closed";
+  return "changed";
+}
+
+/** True when the plan closes a path that was opened outside Terraform: something may depend on it. */
+export function driftReverted(path: Pick<Path, "drift" | "before" | "after">): boolean {
+  return driftKind(path) === "opened" && path.after.verdict !== "allowed";
+}
+
+/** One line for reports, or undefined when no change outside Terraform touches the path. */
+export function driftLine(path: Pick<Path, "drift" | "before" | "after" | "direction">): string | undefined {
+  const kind = driftKind(path);
+  if (!kind) return undefined;
+  if (kind === "opened") {
+    return driftReverted(path)
+      ? "This path was opened outside Terraform (it is not in the saved state), and this plan closes it. Something may depend on it, for example an emergency fix made in the console. Check before you apply, or add it to the configuration."
+      : "This path was opened outside Terraform (it is not in the saved state), and this plan keeps it.";
+  }
+  if (kind === "closed") return path.after.verdict === "allowed" ? "This path was closed outside Terraform, and this plan opens it again." : "This path was closed outside Terraform.";
+  const d = path.drift as NonNullable<Path["drift"]>;
+  return `A change outside Terraform changed this path: the saved state gives ${d.verdict}${d.verdict === "allowed" ? ` ${path.direction === "outbound" ? "to" : "from"} ${d.sources.join(", ")}` : ""}.`;
 }

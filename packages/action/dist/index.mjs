@@ -4596,6 +4596,26 @@ function transportLine(path) {
   if (!b || !transportChanged(path)) return `TLS: ${sideText(a)}`;
   return `TLS ${transportWeakened(path) ? "weakened" : "changed"}: ${sideText(b)} before, ${sideText(a)} after`;
 }
+function driftKind(path) {
+  const d = path.drift;
+  if (!d) return void 0;
+  if (path.before.verdict === "allowed" && d.verdict !== "allowed") return "opened";
+  if (d.verdict === "allowed" && path.before.verdict !== "allowed") return "closed";
+  return "changed";
+}
+function driftReverted(path) {
+  return driftKind(path) === "opened" && path.after.verdict !== "allowed";
+}
+function driftLine(path) {
+  const kind = driftKind(path);
+  if (!kind) return void 0;
+  if (kind === "opened") {
+    return driftReverted(path) ? "This path was opened outside Terraform (it is not in the saved state), and this plan closes it. Something may depend on it, for example an emergency fix made in the console. Check before you apply, or add it to the configuration." : "This path was opened outside Terraform (it is not in the saved state), and this plan keeps it.";
+  }
+  if (kind === "closed") return path.after.verdict === "allowed" ? "This path was closed outside Terraform, and this plan opens it again." : "This path was closed outside Terraform.";
+  const d = path.drift;
+  return `A change outside Terraform changed this path: the saved state gives ${d.verdict}${d.verdict === "allowed" ? ` ${path.direction === "outbound" ? "to" : "from"} ${d.sources.join(", ")}` : ""}.`;
+}
 
 // ../cli/src/waivers.ts
 var WaiverError = class extends Error {
@@ -4661,13 +4681,14 @@ var ORDER = ["added", "removed", "changed", "unknown", "unchanged"];
 var ICON = { added: "\u{1F534}", removed: "\u{1F7E2}", changed: "\u{1F7E0}", unknown: "\u26AA", unchanged: "\xB7" };
 var waivedLine = (w) => `waived until ${w.expires} by ${w.owner}: ${w.reason}`;
 function visiblePaths(result, opts) {
-  return result.paths.filter((p) => opts.all || p.change !== "unchanged" || p.outageRisk || transportChanged(p)).toSorted((a, b) => ORDER.indexOf(a.change) - ORDER.indexOf(b.change) || a.id.localeCompare(b.id));
+  return result.paths.filter((p) => opts.all || p.change !== "unchanged" || p.outageRisk || transportChanged(p) || p.drift).toSorted((a, b) => ORDER.indexOf(a.change) - ORDER.indexOf(b.change) || a.id.localeCompare(b.id));
 }
 function summaryLine(result) {
   const s = result.summary;
   const risk = result.paths.filter((p) => p.outageRisk).length;
   const weak = result.paths.filter((p) => transportWeakened(p)).length;
-  return `${s.added} added, ${s.removed} removed, ${s.changed} changed, ${s.unknown} unknown, ${s.unchanged} unchanged${risk ? `; ${risk} with outage risk` : ""}${weak ? `; ${weak} with weakened TLS` : ""}`;
+  const reverted = result.paths.filter((p) => driftReverted(p)).length;
+  return `${s.added} added, ${s.removed} removed, ${s.changed} changed, ${s.unknown} unknown, ${s.unchanged} unchanged${risk ? `; ${risk} with outage risk` : ""}${weak ? `; ${weak} with weakened TLS` : ""}${reverted ? `; ${reverted} opened outside Terraform and closed by this plan` : ""}`;
 }
 var riskLine = (p) => `outage risk: the plan replaces ${(p.outageRisk ?? []).join(", ")} by deleting before creating; traffic on this path can drop during apply (consider create_before_destroy)`;
 function outcomeLine(o, provider, direction) {
@@ -4690,13 +4711,17 @@ function renderMarkdown(result, opts) {
   if (!paths.length) lines.push("No reachability changes.", "");
   else {
     lines.push("| | Path | Port | Before | After |", "|---|---|---|---|---|");
-    for (const p of paths) lines.push(`| ${ICON[p.change]} ${p.change}${p.outageRisk ? " \u26A0\uFE0F" : ""}${waiverFor(opts.waivers, p) ? " (waived)" : ""} | ${p.from === "internet" ? p.family === "ipv6" ? "internet (IPv6)" : "internet" : code(p.from)} \u2192 ${code(p.to)} | ${p.protocol}/${p.ports} | ${md(outcomeLine(p.before, p.provider, p.direction))} | ${md(outcomeLine(p.after, p.provider, p.direction))} |`);
+    for (const p of paths) lines.push(`| ${ICON[p.change]} ${p.change}${p.outageRisk || driftReverted(p) ? " \u26A0\uFE0F" : ""}${waiverFor(opts.waivers, p) ? " (waived)" : ""} | ${p.from === "internet" ? p.family === "ipv6" ? "internet (IPv6)" : "internet" : code(p.from)} \u2192 ${code(p.to)} | ${p.protocol}/${p.ports} | ${md(outcomeLine(p.before, p.provider, p.direction))} | ${md(outcomeLine(p.after, p.provider, p.direction))} |`);
     lines.push("");
     for (const p of paths) {
       const w = waiverFor(opts.waivers, p);
       if (w) lines.push(`> Waived: ${p.from === "internet" ? "" : `${code(p.from)} \u2192 `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(waivedLine(w))}`, "");
     }
     for (const p of paths.filter((x) => x.outageRisk)) lines.push(`> \u26A0\uFE0F ${p.from === "internet" ? "" : `${code(p.from)} \u2192 `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(riskLine(p))}`, "");
+    for (const p of paths) {
+      const drift = driftLine(p);
+      if (drift) lines.push(`> ${driftReverted(p) ? "\u26A0\uFE0F " : ""}${p.from === "internet" ? "" : `${code(p.from)} \u2192 `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(drift)}`, "");
+    }
     for (const p of paths) {
       const tls = transportLine(p);
       if (tls) lines.push(`> ${transportWeakened(p) ? "\u26A0\uFE0F " : "\u{1F512} "}${code(p.to)} ${p.protocol}/${p.ports}: ${md(tls)}`, "");
@@ -4744,6 +4769,7 @@ var RULES = [
   { id: "VPCD006", name: "OutageRisk", short: "Traffic on this path can drop during apply", full: "The plan replaces a resource on an open path by deleting it before it creates the new one. Consider create_before_destroy.", level: "warning", tags: ["reliability", "network"] },
   { id: "VPCD007", name: "TransportClassical", short: "A changed public listener has no post-quantum key exchange", full: "The load balancer listener on this internet path uses classical key exchange only, or no TLS at all. Consider a security policy with PQ in its name, for example ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09.", level: "note", tags: ["security", "cryptography", "post-quantum"] },
   { id: "VPCD008", name: "TransportWeakened", short: "The plan removes post-quantum key exchange from a public listener", full: "Before the plan, the load balancer listener on this internet path used a security policy with hybrid post-quantum key exchange. After it, it does not. Traffic recorded now can be decrypted later by a quantum computer. Use a policy with PQ in its name.", level: "warning", severity: "5.0", tags: ["security", "cryptography", "post-quantum"] },
+  { id: "VPCD010", name: "DriftReverted", short: "The plan closes a path that was opened outside Terraform", full: "Before the plan, AWS has this path open, but the state Terraform saved does not: someone opened it outside Terraform, for example an emergency fix in the console. Applying the plan closes it, and whatever depends on it can break. Check with the owner, then add the rule to the configuration or accept the change.", level: "warning", severity: "5.0", tags: ["reliability", "network", "drift"] },
   { id: "VPCD009", name: "OutboundOpened", short: "The plan opens or changes a way out to the internet", full: "After this plan, a resource can open connections to the internet on this port, or to different addresses than before. Outbound access is how stolen data and secrets leave a network. Narrow the egress rule to the services the resource calls.", level: "warning", severity: "5.0", tags: ["security", "network", "egress"] }
 ];
 var RULE_INDEX = new Map(RULES.map((r, i) => [r.id, i]));
@@ -4791,6 +4817,7 @@ function renderSarif(result, opts) {
       if (v.action) parts.push(v.action);
       add(rule, parts.join(" "));
     }
+    if (driftReverted(path)) add("VPCD010", `Opened outside Terraform and closed by this plan: ${where}. ${driftLine(path) ?? ""}`);
     if (path.outageRisk?.length) add("VPCD006", `Outage risk: ${where}. The plan replaces ${path.outageRisk.join(", ")} by deleting before creating.`);
     const tls = path.transport?.after;
     if (tls && path.after.verdict === "allowed") {

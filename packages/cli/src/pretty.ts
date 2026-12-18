@@ -2,7 +2,7 @@
 // that differ. Used when stdout is a terminal; CI logs and pipes keep the stable plain
 // text from render.ts. Colors come from picocolors and follow NO_COLOR and FORCE_COLOR.
 import { transportWeakened, type Path, type Result } from "@vpcdiff/engine";
-import { changeWords, planVerdict, portLabel, transportLine, verdictOf, type Tone } from "@vpcdiff/engine/explain";
+import { changeWords, driftLine, driftReverted, planVerdict, portLabel, transportLine, verdictOf, type Tone } from "@vpcdiff/engine/explain";
 import { isInternet, lanesOf, rowsDiffer, type CellState } from "@vpcdiff/engine/lanes";
 import type pc from "picocolors";
 import { visiblePaths, waivedLine, type RenderOptions } from "./render.ts";
@@ -95,6 +95,8 @@ export function renderPretty(c: Colors, result: Result, opts: RenderOptions & { 
     lines.push("", ...prettyPath(c, p));
     const tls = transportLine(p);
     if (tls) lines.push(`  ${transportWeakened(p) ? c.yellow(`⚠ ${tls}`) : c.dim(tls)}`);
+    const drift = driftLine(p);
+    if (drift) lines.push(`  ${driftReverted(p) ? c.yellow(`⚠ ${drift}`) : c.dim(drift)}`);
     const w = waiverFor(opts.waivers, p);
     if (w) lines.push(`  ${c.dim(`✓ ${waivedLine(w)}`)}`);
   }
