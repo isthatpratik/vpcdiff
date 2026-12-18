@@ -57,6 +57,57 @@ Source for every field below: <https://developer.hashicorp.com/terraform/interna
     module that links resources through a local (for example `local.vpc_id` in
     `terraform-aws-modules/vpc`) is `unknown` when the linked resources are created in
     the same plan. When they already exist, their IDs are known and no reference is needed.
+    The next rule decides many of these plans.
+- **Selectors** (issue #192). An expression such as
+  `element(aws_route_table.public[*].id, var.multiple ? count.index : 0)` also lists
+  `count.index` and `var.multiple`. They only choose among the named resources: an ID is a
+  string, and `count.index` is a number. So `count.index`, and a variable whose value is a
+  known boolean, do not make the attribute `unknown` when the engine resolves the
+  attribute to one resource. For a list attribute (`vpc_security_group_ids`), a selector
+  picks some of the named resources, so the list is known only when it names exactly one.
+  Everywhere else (for example a rule's list of source
+  groups), a selector still counts as an unknown value. A module variable's value is the
+  call's constant, or the variable's `default` when the call does not set it. A root
+  variable's value is in the plan's `variables`. This keeps the assumption that the
+  engine already makes for references: an expression that names resources gives one of
+  them, not a literal ID written beside them. Two limits keep it sound: when a selector
+  chooses, a named resource of another type (`var.x ? aws_subnet.a.id : aws_network_interface.e.subnet_id`)
+  makes the attribute `unknown`, two attributes of one resource
+  (`var.x ? aws_vpc.a.default_route_table_id : aws_vpc.a.main_route_table_id`) make it
+  `unknown`, and the next rule does not apply.
+- **The bare resource beside an indexed reference.** For
+  `security_group_id = aws_security_group.this[0].id`, Terraform lists
+  `aws_security_group.this[0].id`, `aws_security_group.this[0]`, and
+  `aws_security_group.this`. The bare name is dropped when an indexed reference to the
+  same resource exists, so the attribute names one resource. It is not dropped when the
+  expression has a selector: `aws_route_table.private[count.index]` also gives only the
+  bare name.
+- **A VPC from linked resources** (issue #192). When a resource's `vpc_id` is unknown,
+  the engine looks at the resources that AWS requires to be in the same VPC as it. These
+  links are rules of the EC2 API, so a plan that breaks one fails at apply and changes
+  no paths:
+  - A route table association links a subnet (or a gateway) and a route table. The API
+    "associates a subnet in your VPC ... with a route table in your VPC".
+    Source: <https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_AssociateRouteTable.html>
+  - A route to an internet gateway (an `aws_route`, or a `route` block of an
+    `aws_route_table`) links the route table and the gateway. For `route` blocks, whose
+    references are merged, the link is used only when the blocks reference nothing but
+    resources (no variables, no selectors, no `dynamic` blocks). `GatewayId` is "an internet
+    gateway or virtual private gateway attached to your VPC".
+    Source: <https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html>
+  - An `aws_instance` links its subnet and its security groups (`vpc_security_group_ids`),
+    but only for a group that cannot be used in another VPC. A security group can be
+    associated with other VPCs in the same Region, so the link holds only for a group that
+    this plan creates and that no `aws_vpc_security_group_vpc_association` in the plan
+    names, or for a default security group, which "cannot" be associated with another VPC.
+    An existing group can have associations made outside Terraform, so it gives no link.
+    Source: <https://docs.aws.amazon.com/vpc/latest/userguide/security-group-assoc.html>
+
+  Linked resources form groups. If the resources in a group whose `vpc_id` is known name
+  exactly one VPC, every resource in the group is in that VPC. If they name none, the
+  `vpc_id` stays `unknown` with the original reason. If they name more than one, the plan
+  cannot apply, and the `vpc_id` is `unknown` with a reason that says so. A link whose
+  ends cannot be resolved to one resource each is not used.
 - **References in nested blocks are merged.** Terraform 1.13 lists the references of
   a whole block under the block name. For example, an `aws_route_table` with two
   `route` blocks has one `route.references` list for both. With one route this is

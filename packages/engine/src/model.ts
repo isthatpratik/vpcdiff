@@ -401,7 +401,7 @@ export class ModelBuilder {
     const ref: Ref = resolveRef(this.snap, r, attr, type);
     if (ref.kind === "resource") return known(ref.address);
     if (ref.kind === "external") return unknown(`${r.address}: ${attr} = ${ref.id} is not managed in this plan`);
-    return unknown(ref.reason);
+    return attr === "vpc_id" ? this.linkedVpc(r, ref.reason) : unknown(ref.reason);
   }
 
   /** Like refTo, but a known ID outside the plan is `null` (it cannot point at a modeled object). */
@@ -410,7 +410,111 @@ export class ModelBuilder {
     const ref: Ref = resolveRef(this.snap, r, attr, type);
     if (ref.kind === "resource") return known(ref.address);
     if (ref.kind === "external") return known(null);
-    return unknown(ref.reason);
+    return attr === "vpc_id" ? this.linkedVpc(r, ref.reason) : unknown(ref.reason);
+  }
+
+  /** Groups of resources that AWS requires to be in one VPC, with the VPCs they name. Built on first use. */
+  private vpcLinks?: { find: (a: string) => string; vpcs: Map<string, Set<string>> };
+
+  /**
+   * The VPC of `r` when its own `vpc_id` is unknown, from the resources linked to it
+   * (issue #192, docs/semantics/terraform-plan-json.md "A VPC from linked resources").
+   */
+  private linkedVpc(r: Resource, reason: string): Known<string> {
+    this.vpcLinks ??= this.buildVpcLinks();
+    const vpcs = [...(this.vpcLinks.vpcs.get(this.vpcLinks.find(r.address)) ?? [])].toSorted(cmp);
+    if (!vpcs.length) return unknown(reason);
+    const name = (v: string) => (v.startsWith("external:") ? v.slice("external:".length) : v);
+    if (vpcs.length > 1) return unknown(`${reason}; resources that AWS requires to be in one VPC with it are in different VPCs (${vpcs.map(name).join(", ")}), so the plan cannot apply`);
+    const v = vpcs[0] as string;
+    if (v.startsWith("external:")) return unknown(`${reason}; resources linked to it are in ${name(v)}, which is not managed in this plan`);
+    return known(v);
+  }
+
+  private buildVpcLinks(): { find: (a: string) => string; vpcs: Map<string, Set<string>> } {
+    const parent = new Map<string, string>();
+    const find = (a: string): string => {
+      let x = a;
+      while (parent.has(x) && parent.get(x) !== x) x = parent.get(x) as string;
+      return x;
+    };
+    const link = (a: string, b: string) => {
+      for (const x of [a, b]) if (!parent.has(x)) parent.set(x, x);
+      const [ra, rb] = [find(a), find(b)];
+      if (ra !== rb) parent.set(cmp(ra, rb) < 0 ? rb : ra, cmp(ra, rb) < 0 ? ra : rb);
+    };
+    // One resource for a single-value attribute; a link whose end is not one resource is not used.
+    const one = (r: Resource, attr: string, types: string[]): string | undefined => {
+      const refs = resolveRefs(this.snap, r, attr, types);
+      return refs.length === 1 && refs[0]?.kind === "resource" ? refs[0].address : undefined;
+    };
+    const IGW = ["aws_internet_gateway"];
+
+    // "Associates a subnet in your VPC or an internet gateway or virtual private gateway
+    // attached to your VPC with a route table in your VPC."
+    // https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_AssociateRouteTable.html
+    for (const a of this.ofType("aws_route_table_association")) {
+      const rt = one(a, "route_table_id", ["aws_route_table"]);
+      const end = one(a, "subnet_id", ["aws_subnet"]) ?? one(a, "gateway_id", IGW);
+      if (rt && end) link(rt, end);
+    }
+    // GatewayId: "The ID of an internet gateway or virtual private gateway attached to your VPC."
+    // https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html
+    for (const x of this.ofType("aws_route")) {
+      const rt = one(x, "route_table_id", ["aws_route_table"]);
+      const gw = one(x, "gateway_id", IGW);
+      if (rt && gw) link(rt, gw);
+    }
+    for (const t of this.ofType("aws_route_table")) {
+      // Every internet gateway that a route block names is attached to the table's VPC,
+      // so the merged references of all route blocks are enough.
+      const gws = new Set<string>();
+      for (const route of arr(t.values.route)) {
+        const id = isObj(route) ? str(route.gateway_id) : undefined;
+        const a = id ? this.snap.byId.get(id) : undefined;
+        if (a && this.get(a)?.type === "aws_internet_gateway") gws.add(a);
+      }
+      // References count only when the route blocks name nothing else (no variables, no dynamic blocks).
+      for (const ref of t.otherRefs.has("route") ? [] : (t.refs.route ?? [])) {
+        const a = instanceOf(this.snap, localize(t.address, ref));
+        if (a && this.get(a)?.type === "aws_internet_gateway") gws.add(a);
+      }
+      for (const g of gws) link(t.address, g);
+    }
+    // An instance's security groups are in its subnet's VPC, except a group associated with
+    // other VPCs. Only a group created by this plan and named by no association here, or a
+    // default group ("You cannot associate a default security group with another VPC"), is used.
+    // https://docs.aws.amazon.com/vpc/latest/userguide/security-group-assoc.html
+    const shared = new Set<string>();
+    let sharedUnknown = false;
+    for (const a of this.ofType("aws_vpc_security_group_vpc_association")) {
+      const refs = resolveRefs(this.snap, a, "security_group_id", ["aws_security_group"]);
+      for (const ref of refs) if (ref.kind === "resource") shared.add(ref.address);
+      if (!refs.length || refs.some((ref) => ref.kind !== "resource")) sharedUnknown = true;
+    }
+    for (const i of this.ofType("aws_instance")) {
+      const subnet = one(i, "subnet_id", ["aws_subnet"]);
+      if (!subnet) continue;
+      for (const ref of resolveRefs(this.snap, i, "vpc_security_group_ids", ["aws_security_group", "aws_default_security_group"])) {
+        if (ref.kind !== "resource") continue;
+        const g = this.get(ref.address);
+        if (g?.type === "aws_default_security_group" || (g?.actions.includes("create") && !sharedUnknown && !shared.has(g.address))) link(subnet, ref.address);
+      }
+    }
+
+    // The VPCs that the linked resources name by their own vpc_id.
+    const vpcs = new Map<string, Set<string>>();
+    for (const a of [...parent.keys()].toSorted(cmp)) {
+      const r = this.get(a);
+      if (!r) continue;
+      const refs = resolveRefs(this.snap, r, "vpc_id", ["aws_vpc"]);
+      const ref = refs.length === 1 ? refs[0] : undefined;
+      const v = ref?.kind === "resource" ? ref.address : ref?.kind === "external" ? `external:${ref.id}` : undefined;
+      if (!v) continue;
+      const root = find(a);
+      vpcs.set(root, (vpcs.get(root) ?? new Set()).add(v));
+    }
+    return { find, vpcs };
   }
 
   /**
@@ -423,14 +527,20 @@ export class ModelBuilder {
     if (isNull(r, attr)) return known(null);
     const v = r.values[attr];
     if (!isUnknown(r, [attr]) && typeof v === "string") return this.keyOfId(v, normalize);
-    if (r.otherRefs.has(attr)) return unknown(`${r.address}: ${attr} uses values that are unknown until apply`);
+    if (r.otherRefs.has(attr) && !r.selectors.has(attr)) return unknown(`${r.address}: ${attr} uses values that are unknown until apply`);
     const bases = new Map<string, string | undefined>();
     for (const ref of r.fullRefs[attr] ?? []) {
       const m = /^(.*?aws_\w+\.[\w-]+(?:\[[^\]]+\])?)(?:\.(\w+))?$/.exec(localize(r.address, ref));
       if (!m) continue;
       const base = m[1] as string;
+      // Two attributes of one resource (`default_route_table_id` or `main_route_table_id`): either can be the value.
+      if (m[2] && bases.get(base) && bases.get(base) !== m[2]) return unknown(`${r.address}: ${attr} can be ${base}.${bases.get(base) as string} or ${base}.${m[2]}`);
       if (m[2] || !bases.has(base)) bases.set(base, m[2] ?? bases.get(base));
     }
+    // Terraform lists the bare resource (`aws_security_group.this`) beside an indexed
+    // reference to it (`aws_security_group.this[0].id`); the indexed one is more specific.
+    // With a selector (`private[count.index]`), the bare name can be the dynamic index, not the companion.
+    if (!r.selectors.has(attr)) for (const b of [...bases.keys()]) if (!b.endsWith("]") && [...bases.keys()].some((o) => o.startsWith(`${b}[`))) bases.delete(b);
     if (bases.size !== 1) return unknown(`${r.address}: ${attr} is unknown until apply and cannot be matched to one resource`);
     const [base, part] = [...bases.entries()][0] as [string, string | undefined];
     const address = instanceOf(this.snap, base);
