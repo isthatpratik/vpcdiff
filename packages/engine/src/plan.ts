@@ -197,7 +197,7 @@ function collect(v: unknown, add: (ref: string) => void): void {
  * `pins` fixes an ambiguous attribute to one instance (key `<resource address>\u0000<attribute>`
  * to an instance address). The engine tries each candidate this way.
  */
-export function parsePlan(input: unknown, pins: ReadonlyMap<string, string> = new Map()): { before: Snapshot; after: Snapshot } {
+export function parsePlan(input: unknown, pins: ReadonlyMap<string, string> = new Map()): { before: Snapshot; after: Snapshot; recorded?: Snapshot } {
   if (!isObj(input) || typeof input.format_version !== "string" || !input.format_version.startsWith("1.")) {
     throw new PlanError("Not a Terraform plan: expected `terraform show -json` output with format_version 1.x.");
   }
@@ -206,34 +206,44 @@ export function parsePlan(input: unknown, pins: ReadonlyMap<string, string> = ne
   const before: Snapshot = { side: "before", resources: new Map(), byId: new Map(), instancesOf: new Map(), ambiguous: new Map() };
   const after: Snapshot = { side: "after", resources: new Map(), byId: new Map(), instancesOf: new Map(), ambiguous: new Map() };
 
-  const changes = input.resource_changes.filter(isObj).toSorted((a, b) => cmp(String(a.address), String(b.address)));
-  for (const rc of changes) {
-    if (rc.mode !== "managed" || !isObj(rc.change)) continue;
+  const add = (snap: Snapshot, rc: Obj, values: unknown, unknown: unknown) => {
+    if (!isObj(values)) return;
     const address = String(rc.address);
-    const type = String(rc.type);
-    const actions = Array.isArray(rc.change.actions) ? rc.change.actions.map(String) : [];
     const base = stripKeys(address);
     // Module paths in references are relative to the module; configRefs already prefixed them.
     const info = refs.get(base) ?? { refs: {}, fullRefs: {}, configured: new Set<string>(), otherRefs: new Set<string>() };
-    const sides: [Snapshot, unknown, unknown][] = [
-      [before, rc.change.before, false],
-      [after, rc.change.after, rc.change.after_unknown ?? false],
-    ];
-    for (const [snap, values, unknown] of sides) {
-      if (!isObj(values)) continue;
-      let pinned = info.refs;
-      for (const [key, instance] of pins) {
-        const [target, attr] = key.split("\u0000") as [string, string];
-        if (target === address) pinned = { ...pinned, [attr]: [instance] };
-      }
-      snap.resources.set(address, { address, type, values, unknown, refs: pinned, fullRefs: info.fullRefs, configured: info.configured, otherRefs: info.otherRefs, actions });
-      if (typeof values.id === "string") snap.byId.set(values.id, address);
-      const list = snap.instancesOf.get(base) ?? [];
-      list.push(address);
-      snap.instancesOf.set(base, list);
+    let pinned = info.refs;
+    for (const [key, instance] of pins) {
+      const [target, attr] = key.split("\u0000") as [string, string];
+      if (target === address) pinned = { ...pinned, [attr]: [instance] };
     }
+    const actions = isObj(rc.change) && Array.isArray(rc.change.actions) ? rc.change.actions.map(String) : [];
+    snap.resources.set(address, { address, type: String(rc.type), values, unknown, refs: pinned, fullRefs: info.fullRefs, configured: info.configured, otherRefs: info.otherRefs, actions });
+    if (typeof values.id === "string") snap.byId.set(values.id, address);
+    const list = snap.instancesOf.get(base) ?? [];
+    list.push(address);
+    snap.instancesOf.set(base, list);
+  };
+
+  const managed = (list: unknown): Obj[] => (Array.isArray(list) ? list : []).filter((rc): rc is Obj => isObj(rc) && rc.mode === "managed" && isObj(rc.change)).toSorted((a, b) => cmp(String(a.address), String(b.address)));
+  const changes = managed(input.resource_changes);
+  for (const rc of changes) {
+    add(before, rc, (rc.change as Obj).before, false);
+    add(after, rc, (rc.change as Obj).after, (rc.change as Obj).after_unknown ?? false);
   }
-  return { before, after };
+
+  // The state Terraform saved before refresh: `before`, with each drifted resource as it
+  // was saved (docs/semantics/drift.md, ADR 0014). Only a plan with drift has one.
+  const drift = managed(input.resource_drift);
+  if (!drift.length) return { before, after };
+  const recorded: Snapshot = { side: "before", resources: new Map(), byId: new Map(), instancesOf: new Map(), ambiguous: new Map() };
+  const state = new Map(changes.map((rc) => [String(rc.address), rc]));
+  for (const rc of drift) state.set(String(rc.address), rc);
+  for (const address of [...state.keys()].toSorted(cmp)) {
+    const rc = state.get(address) as Obj;
+    add(recorded, rc, (rc.change as Obj).before, false);
+  }
+  return { before, after, recorded };
 }
 
 /** True when the value at `path` (or any parent) is unknown until apply. */
