@@ -115,6 +115,13 @@ describe("analyze", () => {
       expect(paths.paths.every((p) => p.after.verdict === "unknown")).toBe(true);
     });
 
+    it("4b: returns unknown when a wholly unknown security group list takes a variable beside a resource (issue #197)", () => {
+      const instance: Res = { type: "aws_instance", name: "app", before: null, after: { subnet_id: "subnet-1", associate_public_ip_address: true, network_interface: [] }, unknown: { id: true, vpc_security_group_ids: true }, config: { vpc_security_group_ids: ["aws_security_group.app", "var.extra_sg"] } };
+      const paths = analyze(plan(network({ instance })));
+      expect(paths.paths.length).toBeGreaterThan(0);
+      expect(paths.paths.every((p) => p.after.verdict === "unknown")).toBe(true);
+    });
+
     it("5: does not take another route's gateway reference for an unknown gateway", () => {
       const rt: Res = { type: "aws_route_table", name: "a", after: { id: "rtb-1", vpc_id: "vpc-1", route: [{ cidr_block: "0.0.0.0/0", gateway_id: "igw-1" }, { cidr_block: "192.0.2.0/24", gateway_id: null }] }, unknown: { route: [{}, { gateway_id: true }] }, config: { route: ["aws_internet_gateway.main", "var.gw"] } };
       const p = only(analyze(plan(network({ rt }))).paths);
