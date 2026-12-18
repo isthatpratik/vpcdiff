@@ -475,7 +475,7 @@ export class ModelBuilder {
         if (a && this.get(a)?.type === "aws_internet_gateway") gws.add(a);
       }
       // References count only when the route blocks name nothing else (no variables, no dynamic blocks).
-      for (const ref of t.otherRefs.has("route") || t.selectors.has("route") ? [] : (t.refs.route ?? [])) {
+      for (const ref of t.otherRefs.has("route") ? [] : (t.refs.route ?? [])) {
         const a = instanceOf(this.snap, localize(t.address, ref));
         if (a && this.get(a)?.type === "aws_internet_gateway") gws.add(a);
       }
@@ -527,12 +527,14 @@ export class ModelBuilder {
     if (isNull(r, attr)) return known(null);
     const v = r.values[attr];
     if (!isUnknown(r, [attr]) && typeof v === "string") return this.keyOfId(v, normalize);
-    if (r.otherRefs.has(attr)) return unknown(`${r.address}: ${attr} uses values that are unknown until apply`);
+    if (r.otherRefs.has(attr) && !r.selectors.has(attr)) return unknown(`${r.address}: ${attr} uses values that are unknown until apply`);
     const bases = new Map<string, string | undefined>();
     for (const ref of r.fullRefs[attr] ?? []) {
       const m = /^(.*?aws_\w+\.[\w-]+(?:\[[^\]]+\])?)(?:\.(\w+))?$/.exec(localize(r.address, ref));
       if (!m) continue;
       const base = m[1] as string;
+      // Two attributes of one resource (`default_route_table_id` or `main_route_table_id`): either can be the value.
+      if (m[2] && bases.get(base) && bases.get(base) !== m[2]) return unknown(`${r.address}: ${attr} can be ${base}.${bases.get(base) as string} or ${base}.${m[2]}`);
       if (m[2] || !bases.has(base)) bases.set(base, m[2] ?? bases.get(base));
     }
     // Terraform lists the bare resource (`aws_security_group.this`) beside an indexed

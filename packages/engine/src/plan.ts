@@ -19,7 +19,11 @@ export interface Resource {
   configured: Set<string>;
   /** Top-level attributes whose expression also uses variables, locals, module outputs, or data sources. */
   otherRefs: Set<string>;
-  /** Top-level attributes whose expression uses `count.index` or a boolean variable to choose (issue #192). */
+  /**
+   * Attributes in `otherRefs` whose only non-resource references are selectors: `count.index`
+   * or a boolean variable (issue #192). Only reference resolution accepts them; every other
+   * reader of `otherRefs` stays conservative.
+   */
   selectors: Set<string>;
   actions: string[];
 }
@@ -160,6 +164,7 @@ function configRefs(plan: Obj): Map<string, ConfigInfo> {
     for (const r of Array.isArray(mod.resources) ? mod.resources : []) {
       if (!isObj(r) || r.mode !== "managed") continue;
       const info: ConfigInfo = { refs: {}, fullRefs: {}, configured: new Set(), otherRefs: new Set(), selectors: new Set() };
+      const plain = new Set<string>();
       for (const [attr, expr] of Object.entries(isObj(r.expressions) ? r.expressions : {})) {
         info.configured.add(attr);
         const found = new Set<string>();
@@ -170,12 +175,16 @@ function configRefs(plan: Obj): Map<string, ConfigInfo> {
           const m = RESOURCE_BASE.exec(ref);
           if (m) found.add(m[1] as string);
           if (RESOURCE_REF.test(ref)) full.add(ref);
-          else if (selector(frame, ref, plan)) info.selectors.add(attr);
-          else info.otherRefs.add(attr);
+          else {
+            info.otherRefs.add(attr);
+            if (selector(frame, ref, plan)) info.selectors.add(attr);
+            else plain.add(attr);
+          }
         }
         if (found.size) info.refs[attr] = [...found].sort(cmp);
         if (full.size) info.fullRefs[attr] = [...full].sort(cmp);
       }
+      for (const attr of plain) info.selectors.delete(attr);
       out.set(prefix + String(r.address), info);
     }
     for (const [name, call] of Object.entries(isObj(mod.module_calls) ? mod.module_calls : {})) {
@@ -319,13 +328,13 @@ export function resolveRefs(snap: Snapshot, r: Resource, attr: string, targetTyp
       } else unknownCount++;
     });
     if (!unknownCount) return known.toSorted((a, b) => cmp(refOrder(a), refOrder(b)));
-    if (r.otherRefs.has(attr)) return fail(`${r.address}: ${attr} uses values that are unknown until apply`);
+    if (r.otherRefs.has(attr) && !r.selectors.has(attr)) return fail(`${r.address}: ${attr} uses values that are unknown until apply`);
     const knownAddresses = new Set(known.flatMap((k) => (k.kind === "resource" ? [stripKeys(k.address)] : [])));
     const rest = fromConfig(snap, r, attr, targetType).filter((x) => !(x.kind === "resource" && knownAddresses.has(stripKeys(x.address))));
     if (rest.length !== unknownCount || rest.some((x) => x.kind !== "resource")) return fail(`${r.address}: ${attr} has elements that are unknown until apply and cannot be matched to resources`);
     return [...known, ...rest].toSorted((a, b) => cmp(refOrder(a), refOrder(b)));
   }
-  if (r.otherRefs.has(attr)) return fail(`${r.address}: ${attr} uses values that are unknown until apply`);
+  if (r.otherRefs.has(attr) && !r.selectors.has(attr)) return fail(`${r.address}: ${attr} uses values that are unknown until apply`);
   return fromConfig(snap, r, attr, targetType).toSorted((a, b) => cmp(refOrder(a), refOrder(b)));
 }
 

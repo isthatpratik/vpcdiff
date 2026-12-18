@@ -156,3 +156,23 @@ describe("selectors that must not decide", () => {
     expect(after?.reason).toContain("aws_subnet.a: vpc_id uses values that are unknown until apply");
   });
 });
+
+describe("selectors in other places", () => {
+  it("does not link a route table to a gateway when a boolean variable chooses in the route block", () => {
+    const other: Res = { type: "aws_vpc", name: "other", before: null, after: { id: null, cidr_block: "10.1.0.0/16" }, unknown: { id: true } };
+    const igw = withConfig(get("igw"), { vpc_id: ["aws_vpc.other"] });
+    const rt = withConfig(get("rt"), { route: ["aws_internet_gateway.main", "var.c"] });
+    const sg = withConfig(get("sg"), { vpc_id: LOCAL });
+    const p = plan(created({ igw, rt, sg }, [other])) as Obj;
+    p.variables = { c: { value: false } };
+    expect(analyze(p).paths.find((x) => x.protocol === "tcp")?.after.reason).toContain("aws_subnet.a: vpc_id uses values that are unknown until apply");
+  });
+
+  it("is unknown when a variable chooses between two attributes of one resource", () => {
+    const assoc: Res = { type: "aws_route_table_association", name: "a", after: { id: "rtbassoc-1", subnet_id: "subnet-1", route_table_id: null }, unknown: { route_table_id: true } };
+    const p = plan(network({ assoc })) as Obj;
+    entry(p, "aws_route_table_association.a").expressions = { route_table_id: { references: ["var.c", "aws_route_table.a.id", "aws_route_table.a.arn", "aws_route_table.a"] } };
+    p.variables = { c: { value: true } };
+    expect(tcp443(p)).toBe("unknown");
+  });
+});

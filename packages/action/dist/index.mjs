@@ -1036,6 +1036,7 @@ function configRefs(plan) {
     for (const r of Array.isArray(mod.resources) ? mod.resources : []) {
       if (!isObj(r) || r.mode !== "managed") continue;
       const info = { refs: {}, fullRefs: {}, configured: /* @__PURE__ */ new Set(), otherRefs: /* @__PURE__ */ new Set(), selectors: /* @__PURE__ */ new Set() };
+      const plain = /* @__PURE__ */ new Set();
       for (const [attr, expr] of Object.entries(isObj(r.expressions) ? r.expressions : {})) {
         info.configured.add(attr);
         const found = /* @__PURE__ */ new Set();
@@ -1046,12 +1047,16 @@ function configRefs(plan) {
           const m = RESOURCE_BASE.exec(ref);
           if (m) found.add(m[1]);
           if (RESOURCE_REF.test(ref)) full.add(ref);
-          else if (selector(frame, ref, plan)) info.selectors.add(attr);
-          else info.otherRefs.add(attr);
+          else {
+            info.otherRefs.add(attr);
+            if (selector(frame, ref, plan)) info.selectors.add(attr);
+            else plain.add(attr);
+          }
         }
         if (found.size) info.refs[attr] = [...found].sort(cmp);
         if (full.size) info.fullRefs[attr] = [...full].sort(cmp);
       }
+      for (const attr of plain) info.selectors.delete(attr);
       out.set(prefix + String(r.address), info);
     }
     for (const [name, call] of Object.entries(isObj(mod.module_calls) ? mod.module_calls : {})) {
@@ -1160,13 +1165,13 @@ function resolveRefs(snap, r, attr, targetType) {
       } else unknownCount++;
     });
     if (!unknownCount) return known4.toSorted((a, b) => cmp(refOrder(a), refOrder(b)));
-    if (r.otherRefs.has(attr)) return fail(`${r.address}: ${attr} uses values that are unknown until apply`);
+    if (r.otherRefs.has(attr) && !r.selectors.has(attr)) return fail(`${r.address}: ${attr} uses values that are unknown until apply`);
     const knownAddresses = new Set(known4.flatMap((k) => k.kind === "resource" ? [stripKeys(k.address)] : []));
     const rest = fromConfig(snap, r, attr, targetType).filter((x) => !(x.kind === "resource" && knownAddresses.has(stripKeys(x.address))));
     if (rest.length !== unknownCount || rest.some((x) => x.kind !== "resource")) return fail(`${r.address}: ${attr} has elements that are unknown until apply and cannot be matched to resources`);
     return [...known4, ...rest].toSorted((a, b) => cmp(refOrder(a), refOrder(b)));
   }
-  if (r.otherRefs.has(attr)) return fail(`${r.address}: ${attr} uses values that are unknown until apply`);
+  if (r.otherRefs.has(attr) && !r.selectors.has(attr)) return fail(`${r.address}: ${attr} uses values that are unknown until apply`);
   return fromConfig(snap, r, attr, targetType).toSorted((a, b) => cmp(refOrder(a), refOrder(b)));
 }
 var ADDRESS = /^((?:module\.[\w-]+(?:\[[^\]]+\])?\.)*)((?:aws|google|azurerm)_\w+\.[\w-]+(?:\[[^\]]+\])?(?:\.\w+)?)$/;
@@ -1437,7 +1442,7 @@ var ModelBuilder = class {
         const a = id ? this.snap.byId.get(id) : void 0;
         if (a && this.get(a)?.type === "aws_internet_gateway") gws.add(a);
       }
-      for (const ref of t.otherRefs.has("route") || t.selectors.has("route") ? [] : t.refs.route ?? []) {
+      for (const ref of t.otherRefs.has("route") ? [] : t.refs.route ?? []) {
         const a = instanceOf(this.snap, localize(t.address, ref));
         if (a && this.get(a)?.type === "aws_internet_gateway") gws.add(a);
       }
@@ -1482,12 +1487,13 @@ var ModelBuilder = class {
     if (isNull(r, attr)) return known(null);
     const v = r.values[attr];
     if (!isUnknown(r, [attr]) && typeof v === "string") return this.keyOfId(v, normalize);
-    if (r.otherRefs.has(attr)) return unknown(`${r.address}: ${attr} uses values that are unknown until apply`);
+    if (r.otherRefs.has(attr) && !r.selectors.has(attr)) return unknown(`${r.address}: ${attr} uses values that are unknown until apply`);
     const bases = /* @__PURE__ */ new Map();
     for (const ref of r.fullRefs[attr] ?? []) {
       const m = /^(.*?aws_\w+\.[\w-]+(?:\[[^\]]+\])?)(?:\.(\w+))?$/.exec(localize(r.address, ref));
       if (!m) continue;
       const base2 = m[1];
+      if (m[2] && bases.get(base2) && bases.get(base2) !== m[2]) return unknown(`${r.address}: ${attr} can be ${base2}.${bases.get(base2)} or ${base2}.${m[2]}`);
       if (m[2] || !bases.has(base2)) bases.set(base2, m[2] ?? bases.get(base2));
     }
     if (!r.selectors.has(attr)) {

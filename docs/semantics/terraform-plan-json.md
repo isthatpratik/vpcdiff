@@ -59,13 +59,17 @@ Source for every field below: <https://developer.hashicorp.com/terraform/interna
   `element(aws_route_table.public[*].id, var.multiple ? count.index : 0)` also lists
   `count.index` and `var.multiple`. They only choose among the named resources: an ID is a
   string, and `count.index` is a number. So `count.index`, and a variable whose value is a
-  known boolean, do not make the attribute `unknown`. A module variable's value is the
+  known boolean, do not make the attribute `unknown` when the engine resolves the
+  attribute to one resource. Everywhere else (for example a rule's list of source
+  groups), a selector still counts as an unknown value. A module variable's value is the
   call's constant, or the variable's `default` when the call does not set it. A root
   variable's value is in the plan's `variables`. This keeps the assumption that the
   engine already makes for references: an expression that names resources gives one of
   them, not a literal ID written beside them. Two limits keep it sound: when a selector
   chooses, a named resource of another type (`var.x ? aws_subnet.a.id : aws_network_interface.e.subnet_id`)
-  makes the attribute `unknown`, and the next rule does not apply.
+  makes the attribute `unknown`, two attributes of one resource
+  (`var.x ? aws_vpc.a.default_route_table_id : aws_vpc.a.main_route_table_id`) make it
+  `unknown`, and the next rule does not apply.
 - **The bare resource beside an indexed reference.** For
   `security_group_id = aws_security_group.this[0].id`, Terraform lists
   `aws_security_group.this[0].id`, `aws_security_group.this[0]`, and
