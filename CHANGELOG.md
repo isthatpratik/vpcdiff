@@ -13,6 +13,10 @@ format stays `0.2`; new fields are additive (ADR 0011, ADR 0012).
   named resources. A rule that points at `aws_security_group.x[0]` is now linked (it was
   `unknown`). Fixture `modules-web` changes from `unknown` to `added` (tcp 443), with a
   new written proof. (#192)
+- The usual three-AZ `terraform-aws-modules/vpc` network is decided too: route table
+  associations that each name one of N subnets, N times, with one route table, give that
+  table to every one of the N subnets (a subnet has one association at a time). New
+  fixture `modules-web-3az` from a real plan, with a written proof.
 
 ## 0.5.1 (2026-12-18)
 

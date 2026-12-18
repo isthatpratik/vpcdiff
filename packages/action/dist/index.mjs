@@ -1267,6 +1267,10 @@ function azOf(s) {
   return az && !isUnknown(s, ["availability_zone"]) ? known(az) : unknown(`${s.address}: availability_zone is unknown until apply`);
 }
 var typeOf = (address) => address.replace(/\[[^\]]*\]/g, "").split(".").at(-2) ?? "";
+var subnetChoice = (refs) => {
+  if (refs.length === 1 && refs[0]?.kind === "unknown" && refs[0].candidates) return refs[0].candidates;
+  return refs.length > 1 && refs.every((r) => r.kind === "resource") ? refs.map((r) => r.address).toSorted(cmp) : [];
+};
 var str = (v) => typeof v === "string" && v !== "" ? v : void 0;
 var num = (v) => typeof v === "number" ? v : typeof v === "string" && /^-?\d+$/.test(v) ? Number(v) : void 0;
 var arr = (v) => Array.isArray(v) ? v : [];
@@ -1427,10 +1431,25 @@ var ModelBuilder = class {
       return refs.length === 1 && refs[0]?.kind === "resource" ? refs[0].address : void 0;
     };
     const IGW = ["aws_internet_gateway"];
+    const groups = /* @__PURE__ */ new Map();
+    const single = /* @__PURE__ */ new Set();
     for (const a of this.ofType("aws_route_table_association")) {
       const rt = one(a, "route_table_id", ["aws_route_table"]);
-      const end = one(a, "subnet_id", ["aws_subnet"]) ?? one(a, "gateway_id", IGW);
+      const choice = subnetChoice(resolveRefs(this.snap, a, "subnet_id", ["aws_subnet"], true));
+      if (choice.length > 1) {
+        const g = groups.get(choice.join("\0")) ?? { subnets: choice, tables: [] };
+        g.tables.push(rt);
+        groups.set(choice.join("\0"), g);
+        continue;
+      }
+      const subnet = one(a, "subnet_id", ["aws_subnet"]);
+      if (subnet) single.add(subnet);
+      const end = subnet ?? one(a, "gateway_id", IGW);
       if (rt && end) link(rt, end);
+    }
+    for (const g of groups.values()) {
+      const rt = g.tables[0];
+      if (rt && g.tables.length === g.subnets.length && g.tables.every((t) => t === rt) && !g.subnets.some((x) => single.has(x))) for (const x of g.subnets) link(rt, x);
     }
     for (const x of this.ofType("aws_route")) {
       const rt = one(x, "route_table_id", ["aws_route_table"]);
@@ -2453,15 +2472,37 @@ var ModelBuilder = class {
   subnetRouteTable(subnet, vpc) {
     const assoc = /* @__PURE__ */ new Set();
     const assocVia = [];
+    const named = /* @__PURE__ */ new Set();
+    const groups = /* @__PURE__ */ new Map();
     for (const a of this.ofType("aws_route_table_association")) {
+      const choice = isNull(a, "subnet_id") ? [] : subnetChoice(resolveRefs(this.snap, a, "subnet_id", "aws_subnet", true));
+      if (choice.length > 1) {
+        const key = choice.join("\0");
+        const g = groups.get(key) ?? { subnets: choice, members: [] };
+        g.members.push(a);
+        groups.set(key, g);
+        continue;
+      }
       const s = this.optionalRefTo(a, "subnet_id", "aws_subnet");
       if (!s.ok) return unknown(s.reason);
+      if (s.value) named.add(s.value);
       if (s.value !== subnet) continue;
       const t = this.target(a, "route_table_id");
       if (!t.ok) return unknown(t.reason);
       if (t.value === null) return unknown(`${a.address}: route table is not in this plan`);
       assoc.add(t.value);
       assocVia.push(a.address);
+    }
+    for (const g of [...groups.values()].filter((x) => x.subnets.includes(subnet))) {
+      const tables = g.members.map((a) => this.target(a, "route_table_id"));
+      const first = tables[0];
+      const same = first?.ok && first.value !== null && tables.every((t) => t.ok && t.value === first.value);
+      if (g.members.length !== g.subnets.length || !same || g.subnets.some((x) => named.has(x))) {
+        for (const a of g.members) this.optionalRefTo(a, "subnet_id", "aws_subnet");
+        return unknown(`${subnet}: ${g.members.length} route table associations (${g.members.map((a) => a.address).join(", ")}) each name one of ${g.subnets.length} subnets, and the plan does not say which`);
+      }
+      assoc.add(first.value);
+      assocVia.push(...g.members.map((a) => a.address));
     }
     if (assoc.size > 1) return unknown(`${subnet} has ${assoc.size} route table associations`);
     const explicit = [...assoc][0];
