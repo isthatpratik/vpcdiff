@@ -1150,7 +1150,7 @@ function hasUnknown(r, path) {
   return any(u);
 }
 var refOrder = (r) => r.kind === "resource" ? `0${r.address}` : r.kind === "external" ? `1${r.id}` : `2${r.reason}`;
-function resolveRefs(snap, r, attr, targetType) {
+function resolveRefs(snap, r, attr, targetType, single = false) {
   const value = r.values[attr];
   const fail = (reason) => [{ kind: "unknown", reason }];
   if (!isUnknown(r, [attr])) {
@@ -1172,7 +1172,9 @@ function resolveRefs(snap, r, attr, targetType) {
     return [...known4, ...rest].toSorted((a, b) => cmp(refOrder(a), refOrder(b)));
   }
   if (r.otherRefs.has(attr) && !r.selectors.has(attr)) return fail(`${r.address}: ${attr} uses values that are unknown until apply`);
-  return fromConfig(snap, r, attr, targetType).toSorted((a, b) => cmp(refOrder(a), refOrder(b)));
+  const refs = fromConfig(snap, r, attr, targetType);
+  if (r.selectors.has(attr) && !single && refs.length !== 1) return fail(`${r.address}: ${attr} chooses among ${refs.length} resources when the plan is applied`);
+  return refs.toSorted((a, b) => cmp(refOrder(a), refOrder(b)));
 }
 var ADDRESS = /^((?:module\.[\w-]+(?:\[[^\]]+\])?\.)*)((?:aws|google|azurerm)_\w+\.[\w-]+(?:\[[^\]]+\])?(?:\.\w+)?)$/;
 function localize(from, ref) {
@@ -1213,7 +1215,7 @@ function fromConfig(snap, r, attr, targetType) {
   });
 }
 function resolveRef(snap, r, attr, targetType) {
-  const refs = resolveRefs(snap, r, attr, targetType);
+  const refs = resolveRefs(snap, r, attr, targetType, true);
   if (refs.length === 1 && refs[0]?.kind === "resource") return refs[0];
   const named = refs.flatMap((x) => x.kind === "resource" ? [x.address] : x.kind === "unknown" && x.candidates ? x.candidates : []);
   if (refs.length && named.length > 1 && refs.every((x) => x.kind === "resource" || x.kind === "unknown" && x.candidates)) {

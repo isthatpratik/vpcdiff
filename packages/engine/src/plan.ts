@@ -313,7 +313,12 @@ const refOrder = (r: Ref): string => (r.kind === "resource" ? `0${r.address}` : 
  * but only when the expression uses resources alone and the count matches.
  * Results are sorted by address, so both sides of a plan list them in the same order.
  */
-export function resolveRefs(snap: Snapshot, r: Resource, attr: string, targetType: string | string[]): Ref[] {
+/**
+ * `single`: the attribute holds one value, so several named resources are candidates for
+ * it. For a list, a selector (`var.c ? [a.id] : [b.id]`) picks some of the named
+ * resources, so the list is known only when it names exactly one.
+ */
+export function resolveRefs(snap: Snapshot, r: Resource, attr: string, targetType: string | string[], single = false): Ref[] {
   const value = r.values[attr];
   const fail = (reason: string): Ref[] => [{ kind: "unknown", reason }];
   if (!isUnknown(r, [attr])) {
@@ -335,7 +340,9 @@ export function resolveRefs(snap: Snapshot, r: Resource, attr: string, targetTyp
     return [...known, ...rest].toSorted((a, b) => cmp(refOrder(a), refOrder(b)));
   }
   if (r.otherRefs.has(attr) && !r.selectors.has(attr)) return fail(`${r.address}: ${attr} uses values that are unknown until apply`);
-  return fromConfig(snap, r, attr, targetType).toSorted((a, b) => cmp(refOrder(a), refOrder(b)));
+  const refs = fromConfig(snap, r, attr, targetType);
+  if (r.selectors.has(attr) && !single && refs.length !== 1) return fail(`${r.address}: ${attr} chooses among ${refs.length} resources when the plan is applied`);
+  return refs.toSorted((a, b) => cmp(refOrder(a), refOrder(b)));
 }
 
 // The resource part may end with an attribute (`aws_vpc.main.default_route_table_id`).
@@ -397,7 +404,7 @@ export function fromConfig(snap: Snapshot, r: Resource, attr: string, targetType
 }
 
 export function resolveRef(snap: Snapshot, r: Resource, attr: string, targetType: string | string[]): Ref {
-  const refs = resolveRefs(snap, r, attr, targetType);
+  const refs = resolveRefs(snap, r, attr, targetType, true);
   if (refs.length === 1 && refs[0]?.kind === "resource") return refs[0];
   // The attribute holds one value, so it is one of the named resources. Record them: the
   // engine can try each one and decide when all agree.

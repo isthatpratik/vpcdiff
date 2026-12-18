@@ -176,3 +176,15 @@ describe("selectors in other places", () => {
     expect(tcp443(p)).toBe("unknown");
   });
 });
+
+describe("selectors on list attributes", () => {
+  it("does not take every named group when a variable chooses the instance's group list", () => {
+    const openSg: Res = { type: "aws_security_group", name: "open", before: null, after: { id: null, ingress: [sgRule(443, 443, ["0.0.0.0/0"])] }, unknown: { id: true } };
+    const closedSg: Res = { type: "aws_security_group", name: "closed", before: null, after: { id: null, ingress: [] }, unknown: { id: true } };
+    const instance: Res = { type: "aws_instance", name: "app", before: null, after: { id: null, subnet_id: "subnet-1", vpc_security_group_ids: null, associate_public_ip_address: true, network_interface: [] }, unknown: { id: true, vpc_security_group_ids: true } };
+    const p = plan(network({ sg: null, instance }, [openSg, closedSg])) as Obj;
+    entry(p, "aws_instance.app").expressions = { vpc_security_group_ids: { references: ["var.c", "aws_security_group.open.id", "aws_security_group.open", "aws_security_group.closed.id", "aws_security_group.closed"] } };
+    p.variables = { c: { value: false } };
+    expect(analyze(p).paths.map((x) => x.after.verdict)).not.toContain("allowed");
+  });
+});
