@@ -79,6 +79,15 @@ Source for every field below: <https://developer.hashicorp.com/terraform/interna
   same resource exists, so the attribute names one resource. It is not dropped when the
   expression has a selector: `aws_route_table.private[count.index]` also gives only the
   bare name.
+- **Associations over several subnets.** `aws_route_table_association.public` with
+  `count = 3` and `subnet_id = element(aws_subnet.public[*].id, count.index)` names one
+  of three subnets per association, and the plan does not say which. A subnet "can only
+  be associated with one route table at a time", so three associations over the same
+  three subnets name each subnet exactly once. When all of them name one route table,
+  each of the three subnets uses it. Otherwise (fewer associations than subnets,
+  different route tables, or another association that names one of the subnets) the
+  engine tries each candidate as before.
+  Source: <https://docs.aws.amazon.com/vpc/latest/userguide/RouteTables.html>
 - **A VPC from linked resources** (issue #192). When a resource's `vpc_id` is unknown,
   the engine looks at the resources that AWS requires to be in the same VPC as it. These
   links are rules of the EC2 API, so a plan that breaks one fails at apply and changes
