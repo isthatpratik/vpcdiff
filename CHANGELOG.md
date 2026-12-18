@@ -3,6 +3,12 @@
 All notable changes. Versions follow [Semantic Versioning](https://semver.org/). The result
 format stays `0.2`; new fields are additive (ADR 0011, ADR 0012).
 
+## Unreleased
+
+- The npm package now pins `vpcdiff init` workflows to the release commit. In 0.5.0 the
+  publish step built the bundle again without the commit, so `init` wrote the tag with a
+  comment to pin it.
+
 ## 0.5.0 (2026-12-17)
 
 - Paths to the internet (egress), opt-in: `--egress` (CLI), `egress` (Action and MCP tool),

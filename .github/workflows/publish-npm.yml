@@ -22,6 +22,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm
+    env:
+      # `vpcdiff init` pins the workflow it writes to this commit (the release tag's). Set
+      # for the whole job: `prepublishOnly` builds the bundle again in the Publish step.
+      VPCDIFF_COMMIT: ${{ github.sha }}
     permissions:
       contents: read
       id-token: write # npm trusted publishing and provenance
@@ -45,9 +49,8 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm build
-        env:
-          # `vpcdiff init` pins the workflow it writes to this commit (the release tag's).
-          VPCDIFF_COMMIT: ${{ github.sha }}
+      - name: Check that the bundle pins the release commit
+        run: grep -q "$VPCDIFF_COMMIT" packages/cli/dist/vpcdiff.mjs || { echo "::error::The bundle does not contain the release commit."; exit 1; }
       - run: pnpm test
       - name: Check the tag matches the package version
         env:
