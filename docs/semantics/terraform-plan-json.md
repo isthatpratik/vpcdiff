@@ -32,6 +32,20 @@ Source for every field below: <https://developer.hashicorp.com/terraform/interna
 - **References that resolve at apply time.** In a create-only plan, IDs such as
   `vpc_id` are unknown. The engine links resources through the `configuration`
   section's `references` instead of through ID values.
+- **Known limit: literal IDs beside references in an unknown list** (issue #197).
+  Terraform marks a whole set as unknown when one element is unknown, so
+  `vpc_security_group_ids = [aws_security_group.app.id]` shows only
+  `after_unknown: true`. The configuration lists the references of an expression, never
+  the literal values in it. So `concat([aws_security_group.app.id], ["sg-0abc"])` and
+  `[aws_security_group.app.id]` look the same in the plan JSON, and the engine reads both
+  as the one referenced group. When such a literal group allows more than the referenced
+  groups, the engine can report a path as blocked that the applied plan opens. The engine
+  accepts this limit: treating every unknown list as undecided would make most create
+  plans `unknown`. The limit applies only while the list is unknown. The next plan after
+  apply shows the real IDs, and the engine decides from them. A list that takes extra IDs
+  from a variable (`concat([aws_security_group.app.id], var.extra_groups)`) is not
+  affected: the variable is a reference that is not a resource, so the engine returns
+  `unknown`.
 - **Module outputs and inputs** (issue #140). A reference such as `module.net.subnet_id`
   points at a module output, and `var.vpc_id` inside a module points at a module input.
   The plan hides the value, but `configuration` keeps the expression's references: the
