@@ -5,6 +5,10 @@ format stays `0.2`; new fields are additive (ADR 0011, ADR 0012).
 
 ## Unreleased
 
+- Changes made outside Terraform (drift): vpcdiff reads `resource_drift` and says when a
+  path was opened or closed outside Terraform. A plan that closes a path someone opened in
+  the console gets a warning, "Review before merge", and SARIF rule `VPCD010`. Spec:
+  `docs/semantics/drift.md`, ADR 0014. (#196, #194)
 - Plans that create a whole network with `terraform-aws-modules/vpc` are decided more
   often. When a `vpc_id` is unknown (the module sets it through a local), the engine
   infers the VPC from resources that AWS requires to be in the same VPC: route table

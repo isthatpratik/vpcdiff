@@ -3,7 +3,7 @@
 // GitHub's subset: https://docs.github.com/code-security/code-scanning/integrating-with-code-scanning/sarif-support-for-code-scanning
 
 import { transportWeakened, type Path, type Result } from "@vpcdiff/engine";
-import { fromText, portLabel, transportLine, verdictOf } from "@vpcdiff/engine/explain";
+import { driftLine, driftReverted, fromText, portLabel, transportLine, verdictOf } from "@vpcdiff/engine/explain";
 import { failingPaths, outcomeLine, visiblePaths } from "./render.ts";
 import type { SourceLocation } from "./source.ts";
 import { waiverFor, type Waivers } from "./waivers.ts";
@@ -32,6 +32,7 @@ export const RULES: Rule[] = [
   { id: "VPCD006", name: "OutageRisk", short: "Traffic on this path can drop during apply", full: "The plan replaces a resource on an open path by deleting it before it creates the new one. Consider create_before_destroy.", level: "warning", tags: ["reliability", "network"] },
   { id: "VPCD007", name: "TransportClassical", short: "A changed public listener has no post-quantum key exchange", full: "The load balancer listener on this internet path uses classical key exchange only, or no TLS at all. Consider a security policy with PQ in its name, for example ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09.", level: "note", tags: ["security", "cryptography", "post-quantum"] },
   { id: "VPCD008", name: "TransportWeakened", short: "The plan removes post-quantum key exchange from a public listener", full: "Before the plan, the load balancer listener on this internet path used a security policy with hybrid post-quantum key exchange. After it, it does not. Traffic recorded now can be decrypted later by a quantum computer. Use a policy with PQ in its name.", level: "warning", severity: "5.0", tags: ["security", "cryptography", "post-quantum"] },
+  { id: "VPCD010", name: "DriftReverted", short: "The plan closes a path that was opened outside Terraform", full: "Before the plan, AWS has this path open, but the state Terraform saved does not: someone opened it outside Terraform, for example an emergency fix in the console. Applying the plan closes it, and whatever depends on it can break. Check with the owner, then add the rule to the configuration or accept the change.", level: "warning", severity: "5.0", tags: ["reliability", "network", "drift"] },
   { id: "VPCD009", name: "OutboundOpened", short: "The plan opens or changes a way out to the internet", full: "After this plan, a resource can open connections to the internet on this port, or to different addresses than before. Outbound access is how stolen data and secrets leave a network. Narrow the egress rule to the services the resource calls.", level: "warning", severity: "5.0", tags: ["security", "network", "egress"] },
 ];
 const RULE_INDEX = new Map(RULES.map((r, i) => [r.id, i]));
@@ -95,6 +96,7 @@ export function renderSarif(result: Result, opts: SarifOptions): string {
       if (v.action) parts.push(v.action);
       add(rule, parts.join(" "));
     }
+    if (driftReverted(path)) add("VPCD010", `Opened outside Terraform and closed by this plan: ${where}. ${driftLine(path) ?? ""}`);
     if (path.outageRisk?.length) add("VPCD006", `Outage risk: ${where}. The plan replaces ${path.outageRisk.join(", ")} by deleting before creating.`);
     const tls = path.transport?.after;
     if (tls && path.after.verdict === "allowed") {

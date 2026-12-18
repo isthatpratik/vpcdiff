@@ -200,6 +200,16 @@ database tier or a private subnet routed through a new NAT gateway, shows as
 stricter, because almost every security group allows all egress. Details:
 [docs/semantics/egress.md](docs/semantics/egress.md), [ADR 0013](docs/adr/0013-egress-paths.md).
 
+### Changes made outside Terraform (drift)
+
+Someone opens a port in the console to fix an incident. The next plan removes it, because
+the configuration does not have it, and the diff shows one deleted rule. vpcdiff reads the
+plan's `resource_drift` and says when a path was opened or closed outside Terraform. A plan
+that closes such a path gets a warning ("opened outside Terraform and closed by this plan")
+and SARIF rule `VPCD010`, because something may depend on it. Nothing to turn on: a plan
+made with refresh (the default) has the data. Details:
+[docs/semantics/drift.md](docs/semantics/drift.md), [ADR 0014](docs/adr/0014-drift-paths.md).
+
 ## Coding agents (MCP)
 
 `vpcdiff mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io) server on

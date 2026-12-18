@@ -1,5 +1,5 @@
 import type { Change, Hop, Outcome, Path, Result } from "@vpcdiff/engine";
-import { htmlText, mdCode, mdText, sourcesText, sourcesWiden, transportChanged, transportLine } from "@vpcdiff/engine/explain";
+import { driftLine, driftReverted, htmlText, mdCode, mdText, sourcesText, sourcesWiden, transportChanged, transportLine } from "@vpcdiff/engine/explain";
 import { transportWeakened } from "@vpcdiff/engine";
 import { waiverFor, type Waiver, type Waivers } from "./waivers.ts";
 
@@ -19,7 +19,7 @@ export const waivedLine = (w: Waiver) => `waived until ${w.expires} by ${w.owner
 
 export function visiblePaths(result: Result, opts: RenderOptions): Path[] {
   return result.paths
-    .filter((p) => opts.all || p.change !== "unchanged" || p.outageRisk || transportChanged(p))
+    .filter((p) => opts.all || p.change !== "unchanged" || p.outageRisk || transportChanged(p) || p.drift)
     .toSorted((a, b) => ORDER.indexOf(a.change) - ORDER.indexOf(b.change) || a.id.localeCompare(b.id));
 }
 
@@ -27,7 +27,8 @@ export function summaryLine(result: Result): string {
   const s = result.summary;
   const risk = result.paths.filter((p) => p.outageRisk).length;
   const weak = result.paths.filter((p) => transportWeakened(p)).length;
-  return `${s.added} added, ${s.removed} removed, ${s.changed} changed, ${s.unknown} unknown, ${s.unchanged} unchanged${risk ? `; ${risk} with outage risk` : ""}${weak ? `; ${weak} with weakened TLS` : ""}`;
+  const reverted = result.paths.filter((p) => driftReverted(p)).length;
+  return `${s.added} added, ${s.removed} removed, ${s.changed} changed, ${s.unknown} unknown, ${s.unchanged} unchanged${risk ? `; ${risk} with outage risk` : ""}${weak ? `; ${weak} with weakened TLS` : ""}${reverted ? `; ${reverted} opened outside Terraform and closed by this plan` : ""}`;
 }
 
 const riskLine = (p: Path) => `outage risk: the plan replaces ${(p.outageRisk ?? []).join(", ")} by deleting before creating; traffic on this path can drop during apply (consider create_before_destroy)`;
@@ -60,6 +61,8 @@ export function renderText(result: Result, opts: RenderOptions): string {
     if (p.outageRisk) lines.push(`  ${riskLine(p)}`);
     const tls = transportLine(p);
     if (tls) lines.push(`  ${tls}`);
+    const drift = driftLine(p);
+    if (drift) lines.push(`  ${driftReverted(p) ? "changed outside Terraform: " : ""}${drift}`);
     const waived = waiverFor(opts.waivers, p);
     if (waived) lines.push(`  ${waivedLine(waived)}`);
     const explain = p.after.verdict === "absent" ? p.before : p.after;
@@ -84,13 +87,17 @@ export function renderMarkdown(result: Result, opts: RenderOptions): string {
   if (!paths.length) lines.push("No reachability changes.", "");
   else {
     lines.push("| | Path | Port | Before | After |", "|---|---|---|---|---|");
-    for (const p of paths) lines.push(`| ${ICON[p.change]} ${p.change}${p.outageRisk ? " ⚠️" : ""}${waiverFor(opts.waivers, p) ? " (waived)" : ""} | ${p.from === "internet" ? (p.family === "ipv6" ? "internet (IPv6)" : "internet") : code(p.from)} → ${code(p.to)} | ${p.protocol}/${p.ports} | ${md(outcomeLine(p.before, p.provider, p.direction))} | ${md(outcomeLine(p.after, p.provider, p.direction))} |`);
+    for (const p of paths) lines.push(`| ${ICON[p.change]} ${p.change}${p.outageRisk || driftReverted(p) ? " ⚠️" : ""}${waiverFor(opts.waivers, p) ? " (waived)" : ""} | ${p.from === "internet" ? (p.family === "ipv6" ? "internet (IPv6)" : "internet") : code(p.from)} → ${code(p.to)} | ${p.protocol}/${p.ports} | ${md(outcomeLine(p.before, p.provider, p.direction))} | ${md(outcomeLine(p.after, p.provider, p.direction))} |`);
     lines.push("");
     for (const p of paths) {
       const w = waiverFor(opts.waivers, p);
       if (w) lines.push(`> Waived: ${p.from === "internet" ? "" : `${code(p.from)} → `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(waivedLine(w))}`, "");
     }
     for (const p of paths.filter((x) => x.outageRisk)) lines.push(`> ⚠️ ${p.from === "internet" ? "" : `${code(p.from)} → `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(riskLine(p))}`, "");
+    for (const p of paths) {
+      const drift = driftLine(p);
+      if (drift) lines.push(`> ${driftReverted(p) ? "⚠️ " : ""}${p.from === "internet" ? "" : `${code(p.from)} → `}${code(p.to)} ${p.protocol}/${p.ports}: ${md(drift)}`, "");
+    }
     for (const p of paths) {
       const tls = transportLine(p);
       if (tls) lines.push(`> ${transportWeakened(p) ? "⚠️ " : "🔒 "}${code(p.to)} ${p.protocol}/${p.ports}: ${md(tls)}`, "");
