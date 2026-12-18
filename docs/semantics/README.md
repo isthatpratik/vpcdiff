@@ -19,3 +19,4 @@ returns `unknown` with a reason.
 - [gcp.md](gcp.md): Google Cloud, internet to Compute Engine VMs through VPC firewall rules
 - [azure.md](azure.md): Azure, internet to virtual machines through network security groups
 - [terraform-plan-json.md](terraform-plan-json.md): `actions`, `before`, `after`, `after_unknown`, replacements
+- [drift.md](drift.md): paths changed outside Terraform (`resource_drift`), and plans that undo them
