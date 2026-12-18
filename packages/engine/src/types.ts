@@ -77,6 +77,12 @@ export interface Path {
   before: Outcome;
   after: Outcome;
   /**
+   * The outcome in the state Terraform saved before refresh, when a change made outside
+   * Terraform makes it differ from `before` (ADR 0014, docs/semantics/drift.md). Absent
+   * when there is no such change.
+   */
+  drift?: { verdict: Verdict; sources: string[] };
+  /**
    * For a path allowed before and after: resources on it that the plan replaces by
    * deleting the old object before creating the new one. Traffic can drop during the
    * apply. Absent when there are none.

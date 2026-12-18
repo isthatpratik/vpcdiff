@@ -52,6 +52,9 @@ state. The `before` of `resource_changes` is the refreshed state too, so it matc
 
 ## Gate
 
+Status: the engine part (behavior 1 to 4) is in #196. The report wording, the order, and
+SARIF rule VPCD010 below come in the next change for #194.
+
 Drift does not change `change` or the gate. A path closed by the plan is still `removed`.
 Reports list drift paths first among removed paths, with a warning line, and SARIF gives
 rule VPCD010 (warning) for "closes a path opened outside Terraform".

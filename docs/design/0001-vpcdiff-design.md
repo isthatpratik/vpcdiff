@@ -165,6 +165,8 @@ plan.json
    because Terraform never deletes the real object. With `create_before_destroy` (`["create", "delete"]`) there is
    no gap, so those are not listed. The CLI, the Action, and the viewer show these paths
    even when reachability does not change.
+   A path that a change outside Terraform opened or closed (the plan's `resource_drift`)
+   gets `drift`: the outcome in the state Terraform saved before refresh (ADR 0014).
 4. **Graph layout.** Fixed: one row per hop, before and after as two columns
    ([ADR 0005](../adr/0005-viewer-stack.md)).
 
