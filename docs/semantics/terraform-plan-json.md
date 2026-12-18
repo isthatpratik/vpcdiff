@@ -60,7 +60,9 @@ Source for every field below: <https://developer.hashicorp.com/terraform/interna
   `count.index` and `var.multiple`. They only choose among the named resources: an ID is a
   string, and `count.index` is a number. So `count.index`, and a variable whose value is a
   known boolean, do not make the attribute `unknown` when the engine resolves the
-  attribute to one resource. Everywhere else (for example a rule's list of source
+  attribute to one resource. For a list attribute (`vpc_security_group_ids`), a selector
+  picks some of the named resources, so the list is known only when it names exactly one.
+  Everywhere else (for example a rule's list of source
   groups), a selector still counts as an unknown value. A module variable's value is the
   call's constant, or the variable's `default` when the call does not set it. A root
   variable's value is in the plan's `variables`. This keeps the assumption that the
