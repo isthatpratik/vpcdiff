@@ -167,7 +167,7 @@ function configRefs(plan: Obj): Map<string, ConfigInfo> {
           const m = RESOURCE_BASE.exec(ref);
           if (m) found.add(m[1] as string);
           if (RESOURCE_REF.test(ref)) full.add(ref);
-          else info.otherRefs.add(attr);
+          else if (!selector(frame, ref, plan)) info.otherRefs.add(attr);
         }
         if (found.size) info.refs[attr] = [...found].sort(cmp);
         if (full.size) info.fullRefs[attr] = [...full].sort(cmp);
@@ -181,6 +181,31 @@ function configRefs(plan: Obj): Map<string, ConfigInfo> {
   const root = isObj(plan.configuration) ? plan.configuration.root_module : undefined;
   if (isObj(root)) walkModule({ mod: root, prefix: "" }, "");
   return out;
+}
+
+/**
+ * A reference that can only choose among the resources an expression names, never be the
+ * value of an ID: `count.index` (a number), or a variable whose value is a known boolean
+ * (`element(aws_route_table.public[*].id, var.multiple ? count.index : 0)` in
+ * terraform-aws-modules/vpc). An ID is a string, so neither can be it (issue #192).
+ * The value of a module variable is the call's constant, or the variable's default when
+ * the call does not set it; a root variable's value is in the plan's `variables`.
+ */
+function selector(frame: Frame, ref: string, plan: Obj): boolean {
+  if (ref === "count.index") return true;
+  const name = VARIABLE.exec(ref)?.[1];
+  if (!name || ref !== `var.${name}`) return false;
+  let value: unknown;
+  if (frame.parent) {
+    const input = frame.parent.inputs[name];
+    const decl = isObj(frame.mod.variables) ? frame.mod.variables[name] : undefined;
+    if (isObj(input)) value = "constant_value" in input && !Array.isArray(input.references) ? input.constant_value : undefined;
+    else value = isObj(decl) ? decl.default : undefined;
+  } else {
+    const v = isObj(plan.variables) ? plan.variables[name] : undefined;
+    value = isObj(v) ? v.value : undefined;
+  }
+  return typeof value === "boolean";
 }
 
 function collect(v: unknown, add: (ref: string) => void): void {

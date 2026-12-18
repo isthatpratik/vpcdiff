@@ -3,6 +3,17 @@
 All notable changes. Versions follow [Semantic Versioning](https://semver.org/). The result
 format stays `0.2`; new fields are additive (ADR 0011, ADR 0012).
 
+## Unreleased
+
+- Plans that create a whole network with `terraform-aws-modules/vpc` are decided more
+  often. When a `vpc_id` is unknown (the module sets it through a local), the engine
+  infers the VPC from resources that AWS requires to be in the same VPC: route table
+  associations, routes to an internet gateway, and an instance's subnet and new security
+  groups. `count.index` and boolean variables in an expression only choose among the
+  named resources. A rule that points at `aws_security_group.x[0]` is now linked (it was
+  `unknown`). Fixture `modules-web` changes from `unknown` to `added` (tcp 443), with a
+  new written proof. (#192)
+
 ## 0.5.1 (2026-12-18)
 
 - The npm package now pins `vpcdiff init` workflows to the release commit. In 0.5.0 the
