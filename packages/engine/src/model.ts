@@ -474,7 +474,8 @@ export class ModelBuilder {
         const a = id ? this.snap.byId.get(id) : undefined;
         if (a && this.get(a)?.type === "aws_internet_gateway") gws.add(a);
       }
-      for (const ref of t.refs.route ?? []) {
+      // References count only when the route blocks name nothing else (no variables, no dynamic blocks).
+      for (const ref of t.otherRefs.has("route") || t.selectors.has("route") ? [] : (t.refs.route ?? [])) {
         const a = instanceOf(this.snap, localize(t.address, ref));
         if (a && this.get(a)?.type === "aws_internet_gateway") gws.add(a);
       }
@@ -536,7 +537,8 @@ export class ModelBuilder {
     }
     // Terraform lists the bare resource (`aws_security_group.this`) beside an indexed
     // reference to it (`aws_security_group.this[0].id`); the indexed one is more specific.
-    for (const b of [...bases.keys()]) if (!b.endsWith("]") && [...bases.keys()].some((o) => o.startsWith(`${b}[`))) bases.delete(b);
+    // With a selector (`private[count.index]`), the bare name can be the dynamic index, not the companion.
+    if (!r.selectors.has(attr)) for (const b of [...bases.keys()]) if (!b.endsWith("]") && [...bases.keys()].some((o) => o.startsWith(`${b}[`))) bases.delete(b);
     if (bases.size !== 1) return unknown(`${r.address}: ${attr} is unknown until apply and cannot be matched to one resource`);
     const [base, part] = [...bases.entries()][0] as [string, string | undefined];
     const address = instanceOf(this.snap, base);

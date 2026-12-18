@@ -1035,7 +1035,7 @@ function configRefs(plan) {
     const mod = frame.mod;
     for (const r of Array.isArray(mod.resources) ? mod.resources : []) {
       if (!isObj(r) || r.mode !== "managed") continue;
-      const info = { refs: {}, fullRefs: {}, configured: /* @__PURE__ */ new Set(), otherRefs: /* @__PURE__ */ new Set() };
+      const info = { refs: {}, fullRefs: {}, configured: /* @__PURE__ */ new Set(), otherRefs: /* @__PURE__ */ new Set(), selectors: /* @__PURE__ */ new Set() };
       for (const [attr, expr] of Object.entries(isObj(r.expressions) ? r.expressions : {})) {
         info.configured.add(attr);
         const found = /* @__PURE__ */ new Set();
@@ -1046,7 +1046,8 @@ function configRefs(plan) {
           const m = RESOURCE_BASE.exec(ref);
           if (m) found.add(m[1]);
           if (RESOURCE_REF.test(ref)) full.add(ref);
-          else if (!selector(frame, ref, plan)) info.otherRefs.add(attr);
+          else if (selector(frame, ref, plan)) info.selectors.add(attr);
+          else info.otherRefs.add(attr);
         }
         if (found.size) info.refs[attr] = [...found].sort(cmp);
         if (full.size) info.fullRefs[attr] = [...full].sort(cmp);
@@ -1101,7 +1102,7 @@ function parsePlan(input2, pins = /* @__PURE__ */ new Map()) {
     const type = String(rc.type);
     const actions = Array.isArray(rc.change.actions) ? rc.change.actions.map(String) : [];
     const base = stripKeys(address);
-    const info = refs.get(base) ?? { refs: {}, fullRefs: {}, configured: /* @__PURE__ */ new Set(), otherRefs: /* @__PURE__ */ new Set() };
+    const info = refs.get(base) ?? { refs: {}, fullRefs: {}, configured: /* @__PURE__ */ new Set(), otherRefs: /* @__PURE__ */ new Set(), selectors: /* @__PURE__ */ new Set() };
     const sides = [
       [before, rc.change.before, false],
       [after, rc.change.after, rc.change.after_unknown ?? false]
@@ -1113,7 +1114,7 @@ function parsePlan(input2, pins = /* @__PURE__ */ new Map()) {
         const [target, attr] = key.split("\0");
         if (target === address) pinned = { ...pinned, [attr]: [instance] };
       }
-      snap.resources.set(address, { address, type, values, unknown: unknown4, refs: pinned, fullRefs: info.fullRefs, configured: info.configured, otherRefs: info.otherRefs, actions });
+      snap.resources.set(address, { address, type, values, unknown: unknown4, refs: pinned, fullRefs: info.fullRefs, configured: info.configured, otherRefs: info.otherRefs, selectors: info.selectors, actions });
       if (typeof values.id === "string") snap.byId.set(values.id, address);
       const list = snap.instancesOf.get(base) ?? [];
       list.push(address);
@@ -1188,7 +1189,10 @@ function instanceOf(snap, t) {
 }
 function fromConfig(snap, r, attr, targetType) {
   const types = Array.isArray(targetType) ? targetType : [targetType];
-  const targets = (r.refs[attr] ?? []).filter((a) => types.includes(stripKeys(a).split(".").at(-2) ?? ""));
+  const typeOf2 = (a) => stripKeys(a).split(".").at(-2) ?? "";
+  const other = r.selectors.has(attr) ? (r.refs[attr] ?? []).find((a) => !types.includes(typeOf2(a))) : void 0;
+  if (other) return [{ kind: "unknown", reason: `${r.address}: ${attr} chooses between ${localize(r.address, other)} and other resources when the plan is applied` }];
+  const targets = (r.refs[attr] ?? []).filter((a) => types.includes(typeOf2(a)));
   if (!targets.length) return [{ kind: "unknown", reason: `${r.address}: ${attr} is unknown until apply and has no resource reference` }];
   const refs = targets.map((ref) => {
     const t = localize(r.address, ref);
@@ -1433,7 +1437,7 @@ var ModelBuilder = class {
         const a = id ? this.snap.byId.get(id) : void 0;
         if (a && this.get(a)?.type === "aws_internet_gateway") gws.add(a);
       }
-      for (const ref of t.refs.route ?? []) {
+      for (const ref of t.otherRefs.has("route") || t.selectors.has("route") ? [] : t.refs.route ?? []) {
         const a = instanceOf(this.snap, localize(t.address, ref));
         if (a && this.get(a)?.type === "aws_internet_gateway") gws.add(a);
       }
@@ -1486,7 +1490,9 @@ var ModelBuilder = class {
       const base2 = m[1];
       if (m[2] || !bases.has(base2)) bases.set(base2, m[2] ?? bases.get(base2));
     }
-    for (const b of [...bases.keys()]) if (!b.endsWith("]") && [...bases.keys()].some((o) => o.startsWith(`${b}[`))) bases.delete(b);
+    if (!r.selectors.has(attr)) {
+      for (const b of [...bases.keys()]) if (!b.endsWith("]") && [...bases.keys()].some((o) => o.startsWith(`${b}[`))) bases.delete(b);
+    }
     if (bases.size !== 1) return unknown(`${r.address}: ${attr} is unknown until apply and cannot be matched to one resource`);
     const [base, part] = [...bases.entries()][0];
     const address = instanceOf(this.snap, base);

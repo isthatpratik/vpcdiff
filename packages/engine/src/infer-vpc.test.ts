@@ -121,3 +121,38 @@ describe("the bare resource beside an indexed reference", () => {
 function tcp443(p: unknown): string | undefined {
   return analyze(p).paths.find((x) => x.protocol === "tcp" && x.ports === "443")?.after.verdict;
 }
+
+// Inputs from the review of #193: each gave a wrong `allowed` (or a wrong VPC) before the fix.
+describe("selectors that must not decide", () => {
+  it("keeps a dynamic index (private[count.index]) unknown when private[0] is also named", () => {
+    const rt0: Res = { type: "aws_route_table", name: "private[0]", before: null, after: { id: null, vpc_id: "vpc-1", route: [{ cidr_block: "0.0.0.0/0", gateway_id: "igw-1" }] }, unknown: { id: true } };
+    const rt1: Res = { type: "aws_route_table", name: "private[1]", before: null, after: { id: null, vpc_id: "vpc-1", route: [] }, unknown: { id: true } };
+    const assoc: Res = { type: "aws_route_table_association", name: "a", after: { id: "rtbassoc-1", subnet_id: "subnet-1", route_table_id: null }, unknown: { route_table_id: true } };
+    const p = plan(network({ rt: rt0, assoc }, [rt1])) as Obj;
+    const rts = (p.configuration.root_module.resources as Obj[]).filter((r) => String(r.address).startsWith("aws_route_table.private"));
+    rts.forEach((r) => (r.address = "aws_route_table.private"));
+    entry(p, "aws_route_table_association.a").expressions = { route_table_id: { references: ["var.single", "aws_route_table.private[0].id", "aws_route_table.private[0]", "aws_route_table.private", "count.index"] } };
+    p.variables = { single: { value: false } };
+    expect(tcp443(p)).toBe("unknown");
+  });
+
+  it("keeps an attribute unknown when a selector can choose a resource of another type", () => {
+    const instance: Res = { type: "aws_instance", name: "app", after: { id: "i-1", subnet_id: null, vpc_security_group_ids: ["sg-1"], associate_public_ip_address: true, network_interface: [] }, unknown: { subnet_id: true } };
+    const p = plan(network({ instance })) as Obj;
+    entry(p, "aws_instance.app").expressions = { subnet_id: { references: ["var.use_pub", "aws_subnet.a.id", "aws_subnet.a", "aws_network_interface.e.subnet_id", "aws_network_interface.e"] } };
+    p.variables = { use_pub: { value: false } };
+    const verdicts = analyze(p).paths.map((x) => x.after.verdict);
+    expect(verdicts).toContain("unknown");
+    expect(verdicts).not.toContain("allowed");
+  });
+
+  it("does not link a route table to a gateway that a route block may not use", () => {
+    const other: Res = { type: "aws_vpc", name: "other", before: null, after: { id: null, cidr_block: "10.1.0.0/16" }, unknown: { id: true } };
+    const igw = withConfig(get("igw"), { vpc_id: ["aws_vpc.other"] });
+    const rt = withConfig(get("rt"), { route: ["aws_internet_gateway.main", "var.routes"] });
+    const sg = withConfig(get("sg"), { vpc_id: LOCAL });
+    const after = tcp(created({ igw, rt, sg }, [other]));
+    expect(after?.verdict).toBe("unknown");
+    expect(after?.reason).toContain("aws_subnet.a: vpc_id uses values that are unknown until apply");
+  });
+});

@@ -63,12 +63,16 @@ Source for every field below: <https://developer.hashicorp.com/terraform/interna
   call's constant, or the variable's `default` when the call does not set it. A root
   variable's value is in the plan's `variables`. This keeps the assumption that the
   engine already makes for references: an expression that names resources gives one of
-  them, not a literal ID written beside them.
+  them, not a literal ID written beside them. Two limits keep it sound: when a selector
+  chooses, a named resource of another type (`var.x ? aws_subnet.a.id : aws_network_interface.e.subnet_id`)
+  makes the attribute `unknown`, and the next rule does not apply.
 - **The bare resource beside an indexed reference.** For
   `security_group_id = aws_security_group.this[0].id`, Terraform lists
   `aws_security_group.this[0].id`, `aws_security_group.this[0]`, and
   `aws_security_group.this`. The bare name is dropped when an indexed reference to the
-  same resource exists, so the attribute names one resource.
+  same resource exists, so the attribute names one resource. It is not dropped when the
+  expression has a selector: `aws_route_table.private[count.index]` also gives only the
+  bare name.
 - **A VPC from linked resources** (issue #192). When a resource's `vpc_id` is unknown,
   the engine looks at the resources that AWS requires to be in the same VPC as it. These
   links are rules of the EC2 API, so a plan that breaks one fails at apply and changes
@@ -77,7 +81,9 @@ Source for every field below: <https://developer.hashicorp.com/terraform/interna
     "associates a subnet in your VPC ... with a route table in your VPC".
     Source: <https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_AssociateRouteTable.html>
   - A route to an internet gateway (an `aws_route`, or a `route` block of an
-    `aws_route_table`) links the route table and the gateway. `GatewayId` is "an internet
+    `aws_route_table`) links the route table and the gateway. For `route` blocks, whose
+    references are merged, the link is used only when the blocks reference nothing but
+    resources (no variables, no selectors, no `dynamic` blocks). `GatewayId` is "an internet
     gateway or virtual private gateway attached to your VPC".
     Source: <https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateRoute.html>
   - An `aws_instance` links its subnet and its security groups (`vpc_security_group_ids`),

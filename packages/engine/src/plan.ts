@@ -19,6 +19,8 @@ export interface Resource {
   configured: Set<string>;
   /** Top-level attributes whose expression also uses variables, locals, module outputs, or data sources. */
   otherRefs: Set<string>;
+  /** Top-level attributes whose expression uses `count.index` or a boolean variable to choose (issue #192). */
+  selectors: Set<string>;
   actions: string[];
 }
 
@@ -74,6 +76,7 @@ interface ConfigInfo {
   fullRefs: Record<string, string[]>;
   configured: Set<string>;
   otherRefs: Set<string>;
+  selectors: Set<string>;
 }
 
 // Resource types of the clouds the engine reads: aws_, google_, azurerm_ (ADR 0011).
@@ -156,7 +159,7 @@ function configRefs(plan: Obj): Map<string, ConfigInfo> {
     const mod = frame.mod;
     for (const r of Array.isArray(mod.resources) ? mod.resources : []) {
       if (!isObj(r) || r.mode !== "managed") continue;
-      const info: ConfigInfo = { refs: {}, fullRefs: {}, configured: new Set(), otherRefs: new Set() };
+      const info: ConfigInfo = { refs: {}, fullRefs: {}, configured: new Set(), otherRefs: new Set(), selectors: new Set() };
       for (const [attr, expr] of Object.entries(isObj(r.expressions) ? r.expressions : {})) {
         info.configured.add(attr);
         const found = new Set<string>();
@@ -167,7 +170,8 @@ function configRefs(plan: Obj): Map<string, ConfigInfo> {
           const m = RESOURCE_BASE.exec(ref);
           if (m) found.add(m[1] as string);
           if (RESOURCE_REF.test(ref)) full.add(ref);
-          else if (!selector(frame, ref, plan)) info.otherRefs.add(attr);
+          else if (selector(frame, ref, plan)) info.selectors.add(attr);
+          else info.otherRefs.add(attr);
         }
         if (found.size) info.refs[attr] = [...found].sort(cmp);
         if (full.size) info.fullRefs[attr] = [...full].sort(cmp);
@@ -239,7 +243,7 @@ export function parsePlan(input: unknown, pins: ReadonlyMap<string, string> = ne
     const actions = Array.isArray(rc.change.actions) ? rc.change.actions.map(String) : [];
     const base = stripKeys(address);
     // Module paths in references are relative to the module; configRefs already prefixed them.
-    const info = refs.get(base) ?? { refs: {}, fullRefs: {}, configured: new Set<string>(), otherRefs: new Set<string>() };
+    const info = refs.get(base) ?? { refs: {}, fullRefs: {}, configured: new Set<string>(), otherRefs: new Set<string>(), selectors: new Set<string>() };
     const sides: [Snapshot, unknown, unknown][] = [
       [before, rc.change.before, false],
       [after, rc.change.after, rc.change.after_unknown ?? false],
@@ -251,7 +255,7 @@ export function parsePlan(input: unknown, pins: ReadonlyMap<string, string> = ne
         const [target, attr] = key.split("\u0000") as [string, string];
         if (target === address) pinned = { ...pinned, [attr]: [instance] };
       }
-      snap.resources.set(address, { address, type, values, unknown, refs: pinned, fullRefs: info.fullRefs, configured: info.configured, otherRefs: info.otherRefs, actions });
+      snap.resources.set(address, { address, type, values, unknown, refs: pinned, fullRefs: info.fullRefs, configured: info.configured, otherRefs: info.otherRefs, selectors: info.selectors, actions });
       if (typeof values.id === "string") snap.byId.set(values.id, address);
       const list = snap.instancesOf.get(base) ?? [];
       list.push(address);
@@ -361,7 +365,12 @@ export function instanceOf(snap: Snapshot, t: string): string | undefined {
 /** Resolves an attribute through configuration references only. */
 export function fromConfig(snap: Snapshot, r: Resource, attr: string, targetType: string | string[]): Ref[] {
   const types = Array.isArray(targetType) ? targetType : [targetType];
-  const targets = (r.refs[attr] ?? []).filter((a) => types.includes(stripKeys(a).split(".").at(-2) ?? ""));
+  const typeOf = (a: string) => stripKeys(a).split(".").at(-2) ?? "";
+  // A selector chooses among the named resources; when one of them is another type
+  // (`var.x ? aws_subnet.a.id : aws_network_interface.e.subnet_id`), the choice may be it.
+  const other = r.selectors.has(attr) ? (r.refs[attr] ?? []).find((a) => !types.includes(typeOf(a))) : undefined;
+  if (other) return [{ kind: "unknown", reason: `${r.address}: ${attr} chooses between ${localize(r.address, other)} and other resources when the plan is applied` }];
+  const targets = (r.refs[attr] ?? []).filter((a) => types.includes(typeOf(a)));
   if (!targets.length) return [{ kind: "unknown", reason: `${r.address}: ${attr} is unknown until apply and has no resource reference` }];
   const refs = targets.map((ref): Ref => {
     const t = localize(r.address, ref);
