@@ -4109,8 +4109,8 @@ function pathsWithin(spec, budget) {
       let parts = [{ seg, ob, oa }];
       if (spec.recorded) {
         const subs = segment([seg], spec.recordedCuts ?? []);
-        const ods = subs.map((sub) => {
-          check();
+        const ods = subs.map((sub, i) => {
+          if (i > 0) check();
           return driftOf(sub, subs.length === 1 ? ob : spec.before(p, sub));
         });
         if (ods.some(Boolean)) {

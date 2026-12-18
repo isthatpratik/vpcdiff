@@ -77,3 +77,12 @@ describe("drift that changes no path", () => {
     expect(toJson(analyze({ ...p, resource_drift: [tags] }))).toBe(toJson(analyze(p)));
   });
 });
+
+describe("drift and the port-check budget", () => {
+  it("needs no more port checks for drift that changes nothing", () => {
+    const resources = network({ sg: { type: "aws_security_group", name: "app", before: { id: "sg-1", ingress: open(22, 80, 443) }, after: { id: "sg-1", ingress: open(22, 80, 443) } } });
+    const tags = { address: "aws_vpc.main", mode: "managed", type: "aws_vpc", name: "main", change: { actions: ["update"], before: { id: "vpc-1", cidr_block: "10.0.0.0/16", default_network_acl_id: "acl-1", tags: { a: "1" } }, after: { id: "vpc-1", cidr_block: "10.0.0.0/16", default_network_acl_id: "acl-1" } } };
+    const least = (p: unknown) => [1, 2, 3, 4, 5, 6, 7, 8].find((k) => { try { analyze(p, { maxSegments: k }); return true; } catch { return false; } });
+    expect(least(drifted(resources, [tags]))).toBe(least(plan(resources)));
+  });
+});

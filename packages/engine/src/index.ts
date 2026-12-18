@@ -556,8 +556,9 @@ function pathsWithin(spec: PathSpec, budget: Budget): Path[] {
       let parts: { seg: Range; ob: Outcome; oa: Outcome; od?: Outcome }[] = [{ seg, ob, oa }];
       if (spec.recorded) {
         const subs = segment([seg], spec.recordedCuts ?? []);
-        const ods = subs.map((sub) => {
-          check();
+        // Only the extra parts count against the budget, so drift that splits nothing costs nothing.
+        const ods = subs.map((sub, i) => {
+          if (i > 0) check();
           return driftOf(sub, subs.length === 1 ? ob : spec.before(p, sub));
         });
         if (ods.some(Boolean)) {
