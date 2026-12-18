@@ -3700,7 +3700,7 @@ var MAX_SEGMENTS = 1e6;
 var MAX_PAIRS = 25e6;
 var MAX_PLAN_CHARS = 256 * 1024 * 1024;
 var isStackOverflow = (e) => e instanceof RangeError && /call stack/i.test(e.message);
-var ENGINE_VERSION = "0.5.0";
+var ENGINE_VERSION = "0.5.1";
 var PROTOCOLS = ["tcp", "udp"];
 var arr2 = (v) => Array.isArray(v) ? v : [];
 var MODELED = /* @__PURE__ */ new Set([
