@@ -237,12 +237,16 @@ export function parsePlan(input: unknown, pins: ReadonlyMap<string, string> = ne
   const drift = managed(input.resource_drift);
   if (!drift.length) return { before, after };
   const recorded: Snapshot = { side: "before", resources: new Map(), byId: new Map(), instancesOf: new Map(), ambiguous: new Map() };
-  const state = new Map(changes.map((rc) => [String(rc.address), rc]));
-  for (const rc of drift) state.set(String(rc.address), rc);
-  for (const address of [...state.keys()].toSorted(cmp)) {
-    const rc = state.get(address) as Obj;
-    add(recorded, rc, (rc.change as Obj).before, false);
+  // Keyed by address and deposed key: a plan can hold a current and a deposed object at
+  // one address. The saved model adds objects in the same order as the before model.
+  const keyOf = (rc: Obj) => `${String(rc.address)}\u0000${typeof rc.deposed === "string" ? rc.deposed : ""}`;
+  const saved = new Map(drift.map((rc) => [keyOf(rc), rc]));
+  for (const rc of changes) {
+    const d = saved.get(keyOf(rc));
+    saved.delete(keyOf(rc));
+    add(recorded, d ?? rc, ((d ?? rc).change as Obj).before, false);
   }
+  for (const rc of saved.values()) add(recorded, rc, (rc.change as Obj).before, false);
   return { before, after, recorded };
 }
 

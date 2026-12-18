@@ -167,6 +167,8 @@ plan.json
    even when reachability does not change.
 4. **Graph layout.** Fixed: one row per hop, before and after as two columns
    ([ADR 0005](../adr/0005-viewer-stack.md)).
+   A path that a change outside Terraform opened or closed (the plan's `resource_drift`)
+   gets `drift`: the outcome in the state Terraform saved before refresh (ADR 0014).
 
 ## 8. Future work
 

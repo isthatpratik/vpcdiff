@@ -1104,12 +1104,14 @@ function parsePlan(input2, pins = /* @__PURE__ */ new Map()) {
   const drift = managed(input2.resource_drift);
   if (!drift.length) return { before, after };
   const recorded = { side: "before", resources: /* @__PURE__ */ new Map(), byId: /* @__PURE__ */ new Map(), instancesOf: /* @__PURE__ */ new Map(), ambiguous: /* @__PURE__ */ new Map() };
-  const state = new Map(changes.map((rc) => [String(rc.address), rc]));
-  for (const rc of drift) state.set(String(rc.address), rc);
-  for (const address of [...state.keys()].toSorted(cmp)) {
-    const rc = state.get(address);
-    add(recorded, rc, rc.change.before, false);
+  const keyOf = (rc) => `${String(rc.address)}\0${typeof rc.deposed === "string" ? rc.deposed : ""}`;
+  const saved = new Map(drift.map((rc) => [keyOf(rc), rc]));
+  for (const rc of changes) {
+    const d = saved.get(keyOf(rc));
+    saved.delete(keyOf(rc));
+    add(recorded, d ?? rc, (d ?? rc).change.before, false);
   }
+  for (const rc of saved.values()) add(recorded, rc, rc.change.before, false);
   return { before, after, recorded };
 }
 function isUnknown(r, path) {
@@ -3919,7 +3921,8 @@ function run(plan, budget, pins) {
         to: address,
         toType: (a ?? b)?.[0]?.type ?? "",
         candidates: (p) => union(unionOf(b, (e) => exposedPorts(e, p)), unionOf(a, (e) => exposedPorts(e, p))),
-        cuts: [...(b ?? []).flatMap(portCuts), ...(a ?? []).flatMap(portCuts), ...savedCuts(address, portCuts)],
+        cuts: [...(b ?? []).flatMap(portCuts), ...(a ?? []).flatMap(portCuts)],
+        recordedCuts: savedCuts(address, portCuts),
         before: (p, seg) => evaluateAll(b, p, seg),
         after: (p, seg) => evaluateAll(a, p, seg),
         ...epSaved ? { recorded: (p, seg) => evaluateAll(epSaved.get(address), p, seg) } : {},
@@ -3939,7 +3942,8 @@ function run(plan, budget, pins) {
         to: address,
         toType: (a ?? b)?.[0]?.type ?? "",
         candidates: (p) => union(ports6(b, p), ports6(a, p)),
-        cuts: [...(b ?? []).flatMap(portCuts), ...(a ?? []).flatMap(portCuts), ...savedCuts(address, portCuts)],
+        cuts: [...(b ?? []).flatMap(portCuts), ...(a ?? []).flatMap(portCuts)],
+        recordedCuts: savedCuts(address, portCuts),
         before: (p, seg) => evaluateAll6(b, p, seg),
         after: (p, seg) => evaluateAll6(a, p, seg),
         ...epSaved ? { recorded: (p, seg) => evaluateAll6(epSaved.get(address), p, seg) } : {},
@@ -3965,7 +3969,8 @@ function run(plan, budget, pins) {
           to,
           toType: (ta ?? tb)?.[0]?.type ?? "",
           candidates: refs,
-          cuts: [...fb ?? [], ...fa ?? [], ...tb ?? [], ...ta ?? [], ...epSaved?.get(from) ?? [], ...epSaved?.get(to) ?? []].flatMap(internalCuts),
+          cuts: [...fb ?? [], ...fa ?? [], ...tb ?? [], ...ta ?? []].flatMap(internalCuts),
+          recordedCuts: [...epSaved?.get(from) ?? [], ...epSaved?.get(to) ?? []].flatMap(internalCuts),
           before: (p, seg) => evaluatePairs(fb, tb, p, seg),
           after: (p, seg) => evaluatePairs(fa, ta, p, seg),
           ...epSaved ? { recorded: (p, seg) => evaluatePairs(epSaved.get(from), epSaved.get(to), p, seg) } : {},
@@ -3987,7 +3992,8 @@ function run(plan, budget, pins) {
           to: "internet",
           toType: "internet",
           candidates: (p) => [...b ?? [], ...a ?? []].map((e) => egressPorts(e, p)).reduce(union, []),
-          cuts: [...b ?? [], ...a ?? [], ...epSaved?.get(address) ?? []].flatMap(egressCuts),
+          cuts: [...b ?? [], ...a ?? []].flatMap(egressCuts),
+          recordedCuts: (epSaved?.get(address) ?? []).flatMap(egressCuts),
           before: (p, seg) => evaluateEgressAll(b, p, seg),
           after: (p, seg) => evaluateEgressAll(a, p, seg),
           ...epSaved ? { recorded: (p, seg) => evaluateEgressAll(epSaved.get(address), p, seg) } : {},
@@ -4011,7 +4017,8 @@ function run(plan, budget, pins) {
         to: address,
         toType: (a ?? b)?.type ?? "",
         candidates: (p) => union(gcpExposed(b, p), gcpExposed(a, p)),
-        cuts: [...gcpCuts(b), ...gcpCuts(a), ...vmSaved ? gcpCuts(vmSaved.get(address)) : []],
+        cuts: [...gcpCuts(b), ...gcpCuts(a)],
+        recordedCuts: vmSaved ? gcpCuts(vmSaved.get(address)) : [],
         before: (p, seg) => evaluateGcp(b, p, seg),
         after: (p, seg) => evaluateGcp(a, p, seg),
         ...vmSaved ? { recorded: (p, seg) => evaluateGcp(vmSaved.get(address), p, seg) } : {},
@@ -4034,7 +4041,8 @@ function run(plan, budget, pins) {
         to: address,
         toType: (a ?? b)?.type ?? "",
         candidates: (p) => union(azureExposed(b, p), azureExposed(a, p)),
-        cuts: [...azureCuts(b), ...azureCuts(a), ...azSaved ? azureCuts(azSaved.get(address)) : []],
+        cuts: [...azureCuts(b), ...azureCuts(a)],
+        recordedCuts: azSaved ? azureCuts(azSaved.get(address)) : [],
         before: (p, seg) => evaluateAzure(b, p, seg),
         after: (p, seg) => evaluateAzure(a, p, seg),
         ...azSaved ? { recorded: (p, seg) => evaluateAzure(azSaved.get(address), p, seg) } : {},
@@ -4087,16 +4095,41 @@ function pathsWithin(spec, budget) {
       out.push({ id: `${spec.id}:${p}:${ports}`, from: spec.from, ...spec.fromType !== void 0 ? { fromType: spec.fromType } : {}, ...spec.direction ? { direction: spec.direction } : {}, ...spec.family ? { family: spec.family } : {}, ...spec.provider ? { provider: spec.provider } : {}, to: spec.to, toType: spec.toType, protocol: p, ports, change: changeOf(run3.before, run3.after), before: run3.before, after: run3.after, ...drift, ...risk.length ? { outageRisk: risk } : {} });
       run3 = void 0;
     };
-    for (const seg of segment(spec.candidates(p), spec.cuts)) {
+    const check = () => {
       if (++budget.segments > budget.maxSegments) throw new PlanError(`The plan needs more than ${budget.maxSegments.toLocaleString("en-US")} port checks. A security group or network ACL has far more rules than AWS allows; reduce them.`);
+    };
+    const driftOf = (seg, ob) => {
+      const or = spec.recorded?.(p, seg);
+      return or && (or.verdict !== ob.verdict || ob.verdict === "allowed" && JSON.stringify(or.sources) !== JSON.stringify(ob.sources)) ? or : void 0;
+    };
+    for (const seg of segment(spec.candidates(p), spec.cuts)) {
+      check();
       const ob = spec.before(p, seg);
       const oa = spec.after(p, seg);
-      const or = spec.recorded?.(p, seg);
-      const od = or && (or.verdict !== ob.verdict || ob.verdict === "allowed" && JSON.stringify(or.sources) !== JSON.stringify(ob.sources)) ? or : void 0;
-      if (run3 && run3.ports[1] + 1 === seg[0] && JSON.stringify([run3.before, run3.after, run3.drift?.verdict, run3.drift?.sources]) === JSON.stringify([ob, oa, od?.verdict, od?.sources])) run3.ports = [run3.ports[0], seg[1]];
-      else {
-        flush();
-        run3 = { ports: seg, before: ob, after: oa, ...od ? { drift: od } : {} };
+      let parts = [{ seg, ob, oa }];
+      if (spec.recorded) {
+        const subs = segment([seg], spec.recordedCuts ?? []);
+        const ods = subs.map((sub) => {
+          check();
+          return driftOf(sub, subs.length === 1 ? ob : spec.before(p, sub));
+        });
+        if (ods.some(Boolean)) {
+          parts = [];
+          subs.forEach((sub, i) => {
+            const od = ods[i];
+            const last = parts.at(-1);
+            if (last && JSON.stringify([last.od?.verdict, last.od?.sources]) === JSON.stringify([od?.verdict, od?.sources])) last.seg = [last.seg[0], sub[1]];
+            else parts.push({ seg: sub, ob, oa, ...od ? { od } : {} });
+          });
+          if (parts.length > 1) parts = parts.map((x) => ({ ...x, ob: spec.before(p, x.seg), oa: spec.after(p, x.seg) }));
+        }
+      }
+      for (const x of parts) {
+        if (run3 && run3.ports[1] + 1 === x.seg[0] && JSON.stringify([run3.before, run3.after, run3.drift?.verdict, run3.drift?.sources]) === JSON.stringify([x.ob, x.oa, x.od?.verdict, x.od?.sources])) run3.ports = [run3.ports[0], x.seg[1]];
+        else {
+          flush();
+          run3 = { ports: x.seg, before: x.ob, after: x.oa, ...x.od ? { drift: x.od } : {} };
+        }
       }
     }
     flush();

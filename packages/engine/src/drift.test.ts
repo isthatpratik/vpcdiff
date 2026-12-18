@@ -60,3 +60,20 @@ describe("paths changed outside Terraform", () => {
     expect(paths.map((x) => `${x.ports}:${x.change}:${x.drift?.verdict ?? "-"}`)).toEqual(["8000-8100:unchanged:-", "8101-8200:unchanged:blocked"]);
   });
 });
+
+// Inputs from the review of #196.
+describe("drift that changes no path", () => {
+  it("keeps the same bytes when the saved state has an extra rule that decides nothing differently", () => {
+    const range = [sgRule(8000, 8200, ["0.0.0.0/0"])];
+    const resources = network({ sg: { type: "aws_security_group", name: "app", before: { id: "sg-1", ingress: range }, after: { id: "sg-1", ingress: [] } } });
+    const d = { address: "aws_security_group.app", mode: "managed", type: "aws_security_group", name: "app", change: { actions: ["update"], before: { id: "sg-1", ingress: [...range, sgRule(8150, 8150, ["10.0.0.0/8"])] }, after: { id: "sg-1", ingress: range } } };
+    expect(toJson(analyze(drifted(resources, [d])))).toBe(toJson(analyze(plan(resources))));
+  });
+
+  it("keeps a deposed object at the same address in the saved model", () => {
+    const p = plan(network()) as Obj;
+    p.resource_changes.push({ address: "aws_security_group.app", mode: "managed", type: "aws_security_group", name: "app", deposed: "00000001", change: { actions: ["delete"], before: { id: "sg-old", ingress: open(22) }, after: null, after_unknown: {} } });
+    const tags = { address: "aws_vpc.main", mode: "managed", type: "aws_vpc", name: "main", change: { actions: ["update"], before: { id: "vpc-1", cidr_block: "10.0.0.0/16", default_network_acl_id: "acl-1", tags: { a: "1" } }, after: { id: "vpc-1", cidr_block: "10.0.0.0/16", default_network_acl_id: "acl-1" } } };
+    expect(toJson(analyze({ ...p, resource_drift: [tags] }))).toBe(toJson(analyze(p)));
+  });
+});

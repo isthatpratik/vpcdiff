@@ -16,6 +16,9 @@ Source for every field below: <https://developer.hashicorp.com/terraform/interna
 - `change.after_unknown`: same shape as `after`. Every leaf whose value is known only
   after apply is `true`. Known leaves are omitted.
 - `change.replace_paths`: the attribute paths that caused a replacement.
+- `resource_drift[]`: the same shape as `resource_changes`, for changes made outside
+  Terraform. `change.before` is the saved state and `change.after` the refreshed state.
+  A path whose saved outcome differs gets `drift` ([drift.md](drift.md)).
 
 ## Engine behavior
 
